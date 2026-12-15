@@ -1,4 +1,4 @@
-import { countCall, pacificDay, settings } from './store.ts'
+import { countCall, learnLimit, pacificDay, settings } from './store.ts'
 
 /**
  * Free models, best first. Each has its own daily limit, so when one runs out the next one takes over.
@@ -38,6 +38,8 @@ export type Ask = {
   signal?: AbortSignal
   /** Progress messages, such as waiting for a per-minute limit. */
   onWait?: (message: string) => void
+  /** Told about every request made, for the list's statistics. */
+  onUsage?: (tokens: number) => void
 }
 
 export type Answer<T> = { value: T; truncated: boolean; model: string; read: string[] }
@@ -55,12 +57,11 @@ async function call(model: string, body: object, signal?: AbortSignal) {
     if (signal?.aborted) throw error
     throw new AIError('network', "Couldn't reach the AI. Check the internet connection.")
   }
-  countCall()
   const data = await response.json().catch(() => ({}))
   return { status: response.status, data }
 }
 
-type Failure = { status: number; message: string; daily: boolean; retryAfter: number }
+type Failure = { status: number; message: string; daily: boolean; retryAfter: number; limit?: number }
 
 function failure(status: number, data: any): Failure {
   const error = data?.error ?? {}
@@ -72,6 +73,7 @@ function failure(status: number, data: any): Failure {
     message: String(error.message ?? ''),
     daily: /per ?day|PerDay|daily/i.test(`${quotaIds} ${error.message ?? ''}`),
     retryAfter: delay ? Math.ceil(parseFloat(delay)) : 20,
+    limit: Number(String(error.message ?? '').match(/limit: (\d+)/)?.[1]) || undefined,
   }
 }
 
@@ -182,9 +184,16 @@ async function askModel<T>(model: string, request: Ask): Promise<Answer<T>> {
       },
     }
     const { status, data } = await call(model, body, request.signal)
-    if (status === 200) return parseAnswer<T>(model, data, !!request.schema)
+    const tokens = Number(data?.usageMetadata?.totalTokenCount) || 0
+    // Refused requests don't count against Google's limits, so only answered ones are counted.
+    if (status === 200) {
+      countCall(model, tokens)
+      request.onUsage?.(tokens)
+      return parseAnswer<T>(model, data, !!request.schema)
+    }
 
     const f = failure(status, data)
+    if (status === 429 && f.daily && f.limit) learnLimit(model, f.limit)
     if (status === 404) throw new Skip(false)
     if (status === 429) {
       if (f.daily || f.retryAfter > 90) throw new Skip(true)

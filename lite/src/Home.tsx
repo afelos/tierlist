@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { createList } from './build.ts'
 import { usePictures } from './hooks.ts'
 import { importShared, readFile } from './share.ts'
+import { describeStats, todayLine } from './stats.ts'
 import { getLists, settings } from './store.ts'
 import type { LiteList } from './types.ts'
 
@@ -69,6 +70,7 @@ export function Home() {
           ))}
         </div>
         <button className="primary" disabled={!prompt.trim() || busy || !hasKey}>Make template</button>
+        {hasKey && <p className="muted small">{todayLine()} Free limits reset at midnight Pacific time.</p>}
         {error && <p className="error">{error}</p>}
       </form>
 
@@ -112,6 +114,7 @@ function Card({ list }: { list: LiteList }) {
         {list.status === 'ready' ? `${list.items.length} items` : STATUS[list.status]}
         {list.from ? `, from ${list.from}` : ''}
       </span>
+      {list.stats && list.status === 'ready' && <span className="muted small">{describeStats(list.stats)}</span>}
     </a>
   )
 }

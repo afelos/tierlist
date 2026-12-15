@@ -7,6 +7,7 @@ import { FixPanel } from './FixPanel.tsx'
 import { useBoard, useJob, useList, usePictures } from './hooks.ts'
 import { ItemSheet } from './ItemSheet.tsx'
 import { ShareDialog } from './ShareDialog.tsx'
+import { TierEditor } from './TierEditor.tsx'
 import { deleteList, settings } from './store.ts'
 
 export function ListScreen({ id }: { id: string }) {
@@ -17,6 +18,7 @@ export function ListScreen({ id }: { id: string }) {
   const [fix, setFix] = useState<string>()
   const [sharing, setSharing] = useState<'menu' | 'ranking'>()
   const [details, setDetails] = useState<string>()
+  const [editingTiers, setEditingTiers] = useState(false)
 
   if (list === null) {
     return (
@@ -102,7 +104,14 @@ export function ListScreen({ id }: { id: string }) {
       )}
 
       {list?.status === 'ready' && (
-        <BoardView t={list} rows={rows} update={updateRows} pictureOf={pictureOf} onDetails={(item) => setDetails(item.id)} />
+        <BoardView
+          t={list}
+          rows={rows}
+          update={updateRows}
+          pictureOf={pictureOf}
+          onDetails={(item) => setDetails(item.id)}
+          onEditTiers={() => setEditingTiers(true)}
+        />
       )}
 
       {list && detailItem && (
@@ -120,6 +129,7 @@ export function ListScreen({ id }: { id: string }) {
       {list && fix !== undefined && (
         <FixPanel key={fix} list={list} busy={!!job} draft={fix} onClose={() => setFix(undefined)} onDelete={remove} />
       )}
+      {list && editingTiers && <TierEditor list={list} onClose={() => setEditingTiers(false)} />}
       {list && sharing === 'menu' && <ShareDialog list={list} onRanking={() => setSharing('ranking')} onClose={() => setSharing(undefined)} />}
       {list && sharing === 'ranking' && (
         <ExportDialog t={list} rows={rows} by={settings.name} pictureOf={pictureOf} onClose={() => setSharing(undefined)} />

@@ -11,6 +11,7 @@ const obj = (properties: Record<string, object>, required = Object.keys(properti
 export const planSchema = obj({
   title: str,
   understanding: str,
+  fan_wiki: str,
   groups: list(obj({ label: str, included: { type: 'BOOLEAN' }, note: str, sources: list(str) })),
   questions: list(obj({ question: str, options: list(str), recommended: str })),
   estimated_items: { type: 'INTEGER' },
@@ -22,13 +23,14 @@ The person types what they want to rank. Work out what they mean so they can con
 - title: short and specific.
 - understanding: one or two plain sentences saying exactly what will be in the list.
 - groups: the natural sub-categories that define the scope (the games in a series, seasons, eras, albums), in a sensible order. Include borderline ones with included=false and a few words in note on why they are borderline, so the person can switch them on. Labels are at most 28 characters with no examples in them, because they become slide tabs. If the topic has no meaningful sub-categories, return exactly one group named after the whole topic.
+- fan_wiki: the home page URL of the topic's main fan wiki (for example https://onepiece.fandom.com or https://www.mariowiki.com), or "" if the topic has none (films, albums and the like usually don't).
 - sources: for each group, 1 to 3 URLs of web pages that list that group's items, ideally with a picture of each: the topic's main fan wiki (Fandom, Mario Wiki, Bulbapedia, and so on) or a Wikipedia list or article. Only URLs you are confident exist; the Wikipedia pages you are given do exist. Use full https URLs.
 - questions: at most three, only where the answer really changes the list (for example whether bosses count as enemies). Give 2 to 4 short options and make recommended exactly one of them. For a clear request return none.
 - estimated_items: a realistic count for what is included by default. The limit is ${MAX_ITEMS}.
 - Reply in the language the person wrote in.`
 
 export const itemsSchema = obj({
-  items: list(obj({ name: str, group: str, page: str, wiki: str, image: str })),
+  items: list(obj({ name: str, group: str, article: str, wiki: str })),
   note: str,
 })
 
@@ -39,9 +41,9 @@ You get the confirmed scope, the groups to cover now, and source pages to read.
 - Read the source pages and copy their names exactly. If a page couldn't be read, use what you know and say so in note.
 - name: the item's usual name. Real variants that fans rank separately stay separate; the same thing under two names is one item.
 - group: exactly one of the given group labels. If an item belongs to several of them, list it once for each, with the same name.
-- page: the URL of the item's own page on the source wiki, exactly as the list page links to it, otherwise "".
+- article: the exact title of the item's own article on the fan wiki, if you know it, otherwise "".
 - wiki: the exact title of the item's own English Wikipedia article, only if Wikipedia has an article about this specific item, otherwise "".
-- image: a picture URL for the item exactly as it appears in a source page you read, otherwise "". Never invent URLs.
+- Keep it short: no URLs, no descriptions.
 - Leave out headings, totals, and anything outside the scope.
 - note: one short plain-text sentence for the person about anything important that is missing or uncertain, or "" if nothing. Don't describe how you worked or what the pages contained.
 
@@ -64,6 +66,7 @@ export function scopeText(l: LiteList) {
 export function buildPrompt(l: LiteList, groups: string[], sources: string[], already: string[]) {
   return [
     `Confirmed scope:\n${scopeText(l)}`,
+    l.plan?.fan_wiki ? `Fan wiki: ${l.plan.fan_wiki}` : 'Fan wiki: none',
     `Groups to cover now: ${groups.map((g) => `"${g}"`).join(', ')}`,
     sources.length ? `Source pages to read:\n${sources.join('\n')}` : 'No source pages: use what you know.',
     already.length
@@ -82,7 +85,7 @@ export const fixSchema = obj({
   reply: str,
   remove: list(str),
   rename: list(obj({ id: str, name: str })),
-  add: list(obj({ name: str, group: str, page: str, wiki: str, image: str })),
+  add: list(obj({ name: str, group: str, article: str, wiki: str })),
   new_picture: list(str),
   title: str,
   tiers: list(str),
@@ -93,7 +96,7 @@ export const fixSystem = () => `You fix an existing tier list template after the
 Make exactly the change they asked for and leave everything else alone. Item ids are in the list you get.
 
 - remove: ids of items to take out. rename: new names for ids.
-- add: new items, with group set to an existing group label (or a new one if they ask for one), and page, wiki and image as follows: page is the item's own page on a wiki you read, wiki is the exact title of its own English Wikipedia article if it has one, image is a picture URL exactly as it appears on a page you read. Use "" when you don't have one. Never invent URLs.
+- add: new items, with group set to an existing group label (or a new one if they ask for one), article set to the exact title of its own article on the topic's fan wiki and wiki to the exact title of its own English Wikipedia article. Use "" when you don't know one.
 - new_picture: ids whose picture is wrong; the app looks for another one.
 - title: a new title only if they ask, otherwise "".
 - tiers: the full list of tier labels only if they ask to change the tiers, otherwise an empty list.

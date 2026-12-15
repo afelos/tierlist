@@ -1,13 +1,13 @@
 import { DEFAULT_TIERS, type Tier } from '../../shared/types.ts'
 import { AIError, ask, type Part } from './gemini.ts'
-import { choose, contactSheets, fetchPictures, findPictures } from './pictures.ts'
+import { choose, contactSheets, fetchPictures, findPictures, reusePictures } from './pictures.ts'
 import {
   buildPrompt, buildSystem, checkSchema, checkSystem, fixPrompt, fixSchema, fixSystem, itemsSchema, MAX_ITEMS,
   planSchema, planSystem,
 } from './prompts.ts'
 import { getList, newId, saveList } from './store.ts'
 import type { Confirmation, LiteItem, LiteList, Plan } from './types.ts'
-import { normalize, searchWikipedia } from './wiki.ts'
+import { articleUrl, normalize, searchWikipedia } from './wiki.ts'
 
 // Work runs in the open app. Leaving a list doesn't stop it; closing the app does, and it continues on reopening.
 export type Job = { step: string; log: string[]; controller: AbortController }
@@ -72,6 +72,7 @@ export async function createList(prompt: string) {
 export function plan(id: string, note?: string) {
   return run(id, 'Understanding the request', async (job) => {
     let list = await saveList({ ...(await load(id)), status: 'planning', error: undefined })
+    const started = Date.now()
     try {
       const hints = await searchWikipedia(list.prompt, job.controller.signal)
       const text = [
@@ -82,10 +83,12 @@ export function plan(id: string, note?: string) {
       const { value } = await ask<Omit<Plan, 'groups' | 'questions'> & { groups: Omit<Plan['groups'][number], 'id'>[]; questions: Omit<Plan['questions'][number], 'id'>[] }>({
         system: planSystem(), parts: [{ text }], schema: planSchema, maxTokens: 8192,
         signal: job.controller.signal, onWait: (m) => report(job, m),
+        onUsage: meter(list),
       })
       const planned: Plan = {
         title: String(value.title || list.prompt).slice(0, 80),
         understanding: String(value.understanding ?? ''),
+        fan_wiki: /^https:\/\/[^\s/]+/.test(String(value.fan_wiki ?? '')) ? new URL(String(value.fan_wiki)).origin : undefined,
         groups: (value.groups ?? []).slice(0, 30).map((g, i) => ({
           id: `g${i + 1}`,
           label: String(g.label).slice(0, 40),
@@ -104,7 +107,8 @@ export function plan(id: string, note?: string) {
       if (!planned.groups.length) {
         planned.groups.push({ id: 'g1', label: planned.title.slice(0, 28), included: true, note: '', sources: [] })
       }
-      list = await saveList({ ...list, plan: planned, title: planned.title, status: 'confirm' })
+      if (list.stats) list.stats.seconds += Math.round((Date.now() - started) / 1000)
+      list = await saveList({ ...list, plan: planned, title: planned.title, status: 'confirm', stats: list.stats })
     } catch (error) {
       await saveList({ ...(await load(id)), status: 'error', error: message(error) })
     }
@@ -139,30 +143,30 @@ function chunks(list: LiteList) {
 export const sourcesOf = (list: LiteList) =>
   [...new Set((list.plan?.groups ?? []).filter((g) => list.confirmation?.included.includes(g.id)).flatMap((g) => g.sources))]
 
-type Found = { name: string; group: string; page: string; wiki: string; image: string }
+type Found = { name: string; group: string; article?: string; wiki?: string }
 
-const cleanUrl = (url: unknown) => (typeof url === 'string' && /^https:\/\/\S+$/.test(url) ? url : undefined)
+export const picturesFrom = (list: LiteList) => ({ pages: sourcesOf(list), fanWiki: list.plan?.fan_wiki })
 
 /** Adds found items, merging the same thing found under several groups. Returns the new ones. */
 function addItems(list: LiteList, found: Found[], groups: string[]) {
   const byName = new Map(list.items.map((i) => [normalize(i.name), i]))
+  const fanWiki = list.plan?.fan_wiki
   const added: LiteItem[] = []
   for (const f of found) {
     const name = String(f.name ?? '').trim().slice(0, 100)
     if (!name || list.items.length >= MAX_ITEMS) continue
     const group = groups.includes(f.group) ? f.group : (groups.find((g) => normalize(g) === normalize(String(f.group))) ?? groups[0] ?? f.group)
+    const article = String(f.article ?? '').trim()
+    const page = article && fanWiki ? articleUrl(fanWiki, article) : undefined
+    const wiki = String(f.wiki ?? '').trim() || undefined
     const existing = byName.get(normalize(name))
     if (existing) {
       if (group && !existing.groups.includes(group)) existing.groups.push(group)
-      existing.page ??= cleanUrl(f.page)
-      existing.wiki ||= String(f.wiki ?? '').trim() || undefined
-      existing.hint ??= cleanUrl(f.image)
+      existing.page ??= page
+      existing.wiki ||= wiki
       continue
     }
-    const item: LiteItem = {
-      id: `i${list.nextItem++}`, name, groups: group ? [group] : [], page: cleanUrl(f.page),
-      wiki: String(f.wiki ?? '').trim() || undefined, hint: cleanUrl(f.image), alts: [], rejected: [],
-    }
+    const item: LiteItem = { id: `i${list.nextItem++}`, name, groups: group ? [group] : [], page, wiki, alts: [], rejected: [] }
     list.items.push(item)
     byName.set(normalize(name), item)
     added.push(item)
@@ -170,15 +174,30 @@ function addItems(list: LiteList, found: Found[], groups: string[]) {
   return added
 }
 
+/** Counts a job's AI use into the list's statistics. */
+function meter(list: LiteList) {
+  list.stats ??= { requests: 0, tokens: 0, seconds: 0 }
+  return (tokens: number) => {
+    list.stats!.requests += 1
+    list.stats!.tokens += tokens
+  }
+}
+
 export function build(id: string) {
   return run(id, 'Making the list', async (job) => {
     const signal = job.controller.signal
     let list = await saveList({ ...(await load(id)), status: 'building', error: undefined })
+    const started = Date.now()
+    const onUsage = meter(list)
     const notes: string[] = []
+    const elapsed = () => {
+      list.stats!.seconds += Math.round((Date.now() - started) / 1000)
+    }
     try {
-      for (const chunk of chunks(list)) {
-        if (list.done.includes(chunk.key)) continue
-        report(job, `Listing ${chunk.labels.join(', ')}`)
+      // Groups are asked for three at a time, which is quicker and stays within the free per-minute limits.
+      const todo = chunks(list).filter((c) => !list.done.includes(c.key))
+      report(job, `Listing ${todo.map((c) => c.labels.join(', ')).join(', ')}`)
+      await pool(todo, 3, async (chunk) => {
         const names: string[] = []
         // A long answer can be cut off; then ask for the rest, at most twice.
         for (let round = 0; round < 3; round++) {
@@ -189,42 +208,56 @@ export function build(id: string) {
             readUrls: chunk.sources.length > 0,
             signal,
             onWait: (m) => report(job, m),
+            onUsage,
           })
           const found = value.items ?? []
           addItems(list, found, list.groups)
           names.push(...found.map((f) => f.name))
-          if (value.note) notes.push(value.note)
+          if (typeof value.note === 'string' && value.note) notes.push(value.note)
           if (!truncated || !found.length || list.items.length >= MAX_ITEMS) break
         }
         list.done.push(chunk.key)
         list = await saveList(list)
-        report(job, `Listing ${chunk.labels.join(', ')}`, `${chunk.labels.join(', ')}: ${new Set(names).size} items`)
-      }
+        report(job, job.step, `${chunk.labels.join(', ')}: ${new Set(names).size} items`)
+      })
       if (!list.items.length) throw new AIError('other', "The AI didn't find anything for this. Try wording it differently.")
+      // Same-name items from several groups come back in any order; keep the groups' order.
+      list.items.sort((a, b) => list.groups.indexOf(a.groups[0]!) - list.groups.indexOf(b.groups[0]!))
 
       if (!list.done.includes('pictures')) {
-        await findPictures(list.items.filter((i) => !i.src), sourcesOf(list), signal, (m) => report(job, m))
+        const reused = await reusePictures(list, list.items)
+        if (reused) report(job, 'Pictures', `Reused ${reused} pictures from your other lists`)
+        await findPictures(list.items.filter((i) => !i.src && !i.pic), picturesFrom(list), signal, (m) => report(job, m))
         list = await saveList(list)
         await fetchPictures(list.items, signal, (m) => report(job, m))
         list.done.push('pictures')
         list = await saveList(list)
-        report(job, 'Pictures', `${list.items.filter((i) => i.src).length} of ${list.items.length} have a picture`)
+        report(job, 'Pictures', `${list.items.filter((i) => i.src || i.pic).length} of ${list.items.length} have a picture`)
       }
 
       if (!list.done.includes('check')) {
-        await checkPictures(list, job)
+        await checkPictures(list, job, onUsage)
         list.done.push('check')
         list = await saveList(list)
       }
 
+      elapsed()
       const note = shortNote(notes)
-      const missing = list.items.filter((i) => !i.src).length
+      const missing = list.items.filter((i) => !i.src && !i.pic).length
       const summary = `${list.items.length} items${missing ? `, ${missing} without a picture` : ''}.${note ? ` ${note}` : ''}`
       await saveList({ ...list, status: 'ready', note: summary, messages: [...list.messages, { role: 'ai', text: summary, at: Date.now() }] })
     } catch (error) {
-      await saveList({ ...(await load(id)), status: 'error', error: message(error) })
+      elapsed()
+      await saveList({ ...(await load(id)), stats: list.stats, status: 'error', error: message(error) })
     }
   })
+}
+
+async function pool<T>(list: T[], size: number, work: (item: T) => Promise<void>) {
+  let next = 0
+  await Promise.all(Array.from({ length: Math.min(size, list.length) }, async () => {
+    while (next < list.length) await work(list[next++]!)
+  }))
 }
 
 /** The first sentence of the first two notes, so the summary stays a summary. */
@@ -235,7 +268,7 @@ function shortNote(notes: string[]) {
 }
 
 /** Shows the AI the pictures on numbered sheets in one request, and replaces the ones it says are wrong. */
-async function checkPictures(list: LiteList, job: Job) {
+async function checkPictures(list: LiteList, job: Job, onUsage?: (tokens: number) => void) {
   const unchecked = list.items.filter((i) => i.pic && !i.checked)
   if (!unchecked.length) return
   report(job, 'Checking the pictures')
@@ -250,6 +283,7 @@ async function checkPictures(list: LiteList, job: Job) {
     const { value } = await ask<{ wrong: number[] }>({
       system: checkSystem, parts, schema: checkSchema, maxTokens: 4096,
       signal: job.controller.signal, onWait: (m) => report(job, m),
+      onUsage,
     })
     const wrong = (value.wrong ?? []).map((n) => numbers.get(Number(n))).filter((i): i is LiteItem => !!i)
     for (const item of wrong) {
@@ -272,7 +306,7 @@ export async function finishEarly(id: string) {
   return run(id, 'Finishing', async (job) => {
     let list = await load(id)
     try {
-      await findPictures(list.items.filter((i) => !i.src && !i.alts.length), sourcesOf(list), job.controller.signal, (m) => report(job, m))
+      await findPictures(list.items.filter((i) => !i.src && !i.pic && !i.alts.length), picturesFrom(list), job.controller.signal, (m) => report(job, m))
       await fetchPictures(list.items, job.controller.signal, (m) => report(job, m))
     } catch {
       // keep what there is
@@ -347,7 +381,9 @@ export function fix(id: string, request: string) {
       }
       const needPictures = [...added, ...repicture.filter((i) => !i.alts.some((a) => !i.rejected.includes(a)))]
       list = await saveList(list)
-      if (needPictures.length) await findPictures(needPictures, sourcesOf(list), signal, (m) => report(job, m))
+      await reusePictures(list, needPictures)
+      const stillNeed = needPictures.filter((i) => !i.src && !i.pic)
+      if (stillNeed.length) await findPictures(stillNeed, picturesFrom(list), signal, (m) => report(job, m))
       await fetchPictures([...added, ...repicture], signal, (m) => report(job, m))
 
       const reply = String(value.reply || 'Done.')
@@ -368,5 +404,24 @@ export function fetchShared(id: string) {
     // Only pictures are filled in, in case the list was changed meanwhile.
     const byId = new Map(list.items.map((i) => [i.id, i]))
     await saveList({ ...latest, items: latest.items.map((i) => (i.src ? i : { ...i, src: byId.get(i.id)?.src, pic: byId.get(i.id)?.pic })) })
+  })
+}
+
+/** A copy to trim into a new template, without asking the AI. */
+export async function copyList(id: string) {
+  const list = structuredClone(await load(id))
+  const now = Date.now()
+  const copy: LiteList = {
+    ...list, id: newId(), title: `${list.title} (copy)`.slice(0, 80), messages: [], history: [], from: undefined,
+    stats: undefined, createdAt: now, updatedAt: now,
+  }
+  await saveList(copy)
+  return copy.id
+}
+
+/** Changes the tiers by hand. Items in a deleted tier go back to unranked. */
+export function setTiers(id: string, tiers: Tier[]) {
+  return edit(id, (list) => {
+    list.tiers = tiers
   })
 }

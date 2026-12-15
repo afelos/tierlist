@@ -108,6 +108,7 @@ main.page { padding-top: env(safe-area-inset-top); gap: 28px; }
 .tray-items { display: flex; flex-wrap: wrap; gap: 3px; overflow-y: auto; min-height: 0; }
 .picker { flex-shrink: 0; padding-bottom: 8px; }
 .picked { display: flex; align-items: center; gap: 10px; padding-bottom: 6px; }
+.picked button { padding: 0 10px; }
 .picked img { width: 64px; height: 64px; object-fit: contain; background: #e9e9ec; border-radius: 8px; }
 .picked-name { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .picked-name > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

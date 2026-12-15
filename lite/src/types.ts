@@ -27,6 +27,8 @@ export type PlanGroup = { id: string; label: string; included: boolean; note: st
 export type Plan = {
   title: string
   understanding: string
+  /** Home page of the topic's main fan wiki, where pictures are searched by name. */
+  fan_wiki?: string
   groups: PlanGroup[]
   questions: { id: string; question: string; options: string[]; recommended: string }[]
   estimated_items: number
@@ -57,6 +59,8 @@ export type LiteList = {
   /** What the AI said about the finished list. */
   note?: string
   history: Snapshot[]
+  /** How making the list went: AI requests and tokens used, and how long it took. */
+  stats?: { requests: number; tokens: number; seconds: number }
   /** Set when the list came from someone else's share link. */
   from?: string
   createdAt: number

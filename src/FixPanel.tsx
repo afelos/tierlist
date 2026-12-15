@@ -15,7 +15,10 @@ export function FixPanel({ t, draft, onChange, onClose, onDelete }: Props) {
   const [text, setText] = useState(draft)
   const [error, setError] = useState('')
   const end = useRef<HTMLDivElement>(null)
-  useEffect(() => end.current?.scrollIntoView({ block: 'nearest' }), [t.messages.length, t.job?.step])
+  useEffect(() => {
+    // In braces: newer browsers return a promise from scrollIntoView, which React would take for a cleanup.
+    end.current?.scrollIntoView({ block: 'nearest' })
+  }, [t.messages.length, t.job?.step])
 
   async function send(path: string, body: unknown) {
     try {

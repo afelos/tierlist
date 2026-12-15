@@ -92,15 +92,37 @@ export const settings = {
   },
 }
 
-/** Requests made today (Pacific time, when Google's daily limits reset). */
-export function usage() {
+export type ModelUsage = { calls: number; tokens: number }
+type Usage = { day: string; models: Record<string, ModelUsage> }
+
+function readUsage(): Usage {
   const day = pacificDay()
-  const stored = JSON.parse(localStorage.getItem('usage') ?? '{}') as { day?: string; calls?: number }
-  return stored.day === day ? (stored.calls ?? 0) : 0
+  try {
+    const stored = JSON.parse(localStorage.getItem('usage') ?? '{}') as Partial<Usage>
+    if (stored.day === day && stored.models) return { day, models: stored.models }
+  } catch {
+    // start over
+  }
+  return { day, models: {} }
 }
 
-export function countCall() {
-  localStorage.setItem('usage', JSON.stringify({ day: pacificDay(), calls: usage() + 1 }))
+/** AI use today (Pacific time, when Google's daily limits reset), per model. */
+export function usageToday() {
+  const { models } = readUsage()
+  const total = Object.values(models).reduce((sum, m) => ({ calls: sum.calls + m.calls, tokens: sum.tokens + m.tokens }), { calls: 0, tokens: 0 })
+  return { models, ...total }
 }
+
+export function countCall(model: string, tokens: number) {
+  const usage = readUsage()
+  const m = (usage.models[model] ??= { calls: 0, tokens: 0 })
+  m.calls += 1
+  m.tokens += tokens
+  localStorage.setItem('usage', JSON.stringify(usage))
+}
+
+/** A model's daily request limit, learned from Google's message when it ran out. Google doesn't publish them. */
+export const knownLimit = (model: string) => Number(localStorage.getItem(`limit:${model}`)) || undefined
+export const learnLimit = (model: string, limit: number) => localStorage.setItem(`limit:${model}`, String(limit))
 
 export const pacificDay = () => new Date().toLocaleDateString('en-CA', { timeZone: 'America/Los_Angeles' })

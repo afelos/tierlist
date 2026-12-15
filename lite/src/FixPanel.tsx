@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Dialog } from '../../src/Dialog.tsx'
-import { fix, undo } from './build.ts'
+import { copyList, fix, undo } from './build.ts'
+import { describeStats } from './stats.ts'
 import type { LiteList } from './types.ts'
 
 type Props = { list: LiteList; busy: boolean; draft: string; onClose: () => void; onDelete: () => void }
@@ -8,7 +9,10 @@ type Props = { list: LiteList; busy: boolean; draft: string; onClose: () => void
 export function FixPanel({ list, busy, draft, onClose, onDelete }: Props) {
   const [text, setText] = useState(draft)
   const end = useRef<HTMLDivElement>(null)
-  useEffect(() => end.current?.scrollIntoView({ block: 'nearest' }), [list.messages.length, busy])
+  useEffect(() => {
+    // In braces: newer browsers return a promise from scrollIntoView, which React would take for a cleanup.
+    end.current?.scrollIntoView({ block: 'nearest' })
+  }, [list.messages.length, busy])
 
   function submit(event: React.FormEvent) {
     event.preventDefault()
@@ -21,8 +25,9 @@ export function FixPanel({ list, busy, draft, onClose, onDelete }: Props) {
       <div className="messages">
         <p className="muted small">
           Say what's wrong or what to change: a missing item, a wrong picture, two things that should be one, different
-          tiers, fewer items per slide.
+          tiers, fewer items per slide. To start a similar list without using the AI, make a copy and trim it.
         </p>
+        {list.stats && <p className="muted small stats">This list: {describeStats(list.stats)}.</p>}
         {list.messages.map((message, i) => (
           <div key={i} className={`message ${message.role}`}>{message.text}</div>
         ))}
@@ -42,6 +47,7 @@ export function FixPanel({ list, busy, draft, onClose, onDelete }: Props) {
         <div className="inline">
           <button className="primary grow" disabled={!text.trim() || busy}>Fix it</button>
           <button type="button" disabled={!list.history.length || busy} onClick={() => undo(list.id)}>Undo last change</button>
+          <button type="button" onClick={async () => (location.hash = `#/l/${await copyList(list.id)}`)}>Make a copy</button>
           <button type="button" className="danger" onClick={onDelete}>Delete list</button>
         </div>
       </form>

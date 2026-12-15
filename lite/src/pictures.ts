@@ -1,7 +1,7 @@
 import { within } from './signals.ts'
-import { getPic, putPic } from './store.ts'
-import type { LiteItem } from './types.ts'
-import { normalize, pageEntries, pageImages, pathKey, previewImage, target, WIKIPEDIA, type Entry } from './wiki.ts'
+import { getLists, getPic, putPic } from './store.ts'
+import type { LiteItem, LiteList } from './types.ts'
+import { apiFor, articleUrl, normalize, pageEntries, pageImages, pathKey, previewImage, searchPictures, target, WIKIPEDIA, type Entry } from './wiki.ts'
 
 const SIZE = 256
 
@@ -17,23 +17,26 @@ async function pool<T>(list: T[], size: number, work: (item: T, index: number) =
   }))
 }
 
+export type Sources = { pages: string[]; fanWiki?: string }
+
 /**
- * Finds picture candidates for items, best first, from the sources the AI used:
- * the item's own wiki page, the list pages, its Wikipedia article, and finally what the AI saw.
+ * Finds picture candidates for items, best first: the item's own fan wiki page, the list pages the AI
+ * read, a search of the fan wiki by name, its Wikipedia article, and page previews.
  */
-export async function findPictures(items: LiteItem[], sources: string[], signal: AbortSignal, progress: Progress) {
+export async function findPictures(items: LiteItem[], where: Sources, signal: AbortSignal, progress: Progress) {
   if (!items.length) return
   const candidates = new Map<string, string[]>(items.map((i) => [i.id, []]))
   const add = (item: LiteItem, src?: string) => {
     if (src && !item.rejected.includes(src) && !candidates.get(item.id)!.includes(src)) candidates.get(item.id)!.push(src)
   }
+  const missing = () => items.filter((i) => !candidates.get(i.id)!.length)
 
   // 1. Each item's own page, asked in batches from wikis with an API.
   progress('Looking up pictures on the wikis')
   const byApi = new Map<string, LiteItem[]>()
   for (const item of items) {
-    const where = item.page ? target(item.page) : undefined
-    if (where && 'api' in where) byApi.set(where.api, [...(byApi.get(where.api) ?? []), item])
+    const at = item.page ? target(item.page) : undefined
+    if (at && 'api' in at) byApi.set(at.api, [...(byApi.get(at.api) ?? []), item])
   }
   for (const [api, list] of byApi) {
     const titles = list.map((i) => (target(i.page!) as { title: string }).title)
@@ -41,8 +44,8 @@ export async function findPictures(items: LiteItem[], sources: string[], signal:
     list.forEach((item, n) => add(item, found.get(titles[n]!)))
   }
 
-  // 2. The list pages the AI read: match their pictures by link, then by name.
-  const pages = [...new Set(sources)].slice(0, 12)
+  // 2. The list pages the AI was pointed at: match their pictures by link, then by name.
+  const pages = [...new Set(where.pages)].slice(0, 12)
   const entries: Entry[] = []
   if (pages.length) progress('Reading the source pages')
   await pool(pages, 3, async (url) => {
@@ -59,19 +62,35 @@ export async function findPictures(items: LiteItem[], sources: string[], signal:
     add(item, byName.get(normalize(item.name)))
   }
 
-  // 3. The item's own Wikipedia article.
+  // 3. The topic's fan wikis, searched by name. This finds most things that have no Wikipedia article.
+  const wikis = [...new Set([where.fanWiki, ...pages].filter((u): u is string => !!u && !/wikipedia\.org/.test(u)).map((u) => new URL(u).origin))]
+  for (const wiki of wikis) {
+    const api = await apiFor(wiki, signal)
+    const todo = missing()
+    if (!api || !todo.length) continue
+    progress(`Searching ${new URL(wiki).hostname} for ${todo.length} pictures`)
+    const found = await searchPictures(api, todo.map((i) => i.name), signal)
+    for (const item of todo) add(item, found.get(item.name))
+  }
+
+  // 4. The item's own Wikipedia article.
   const withWiki = items.filter((i) => i.wiki)
   if (withWiki.length) {
     const found = await pageImages(WIKIPEDIA, withWiki.map((i) => i.wiki!), signal)
     for (const item of withWiki) add(item, found.get(item.wiki!))
   }
 
-  // 4. Pages without an API we may use: the picture they show in link previews. Only for items still without one.
-  const rest = items.filter((i) => !candidates.get(i.id)!.length && i.page && 'html' in (target(i.page) ?? {}))
-  if (rest.length) progress(`Reading ${rest.length} item pages`)
-  await pool(rest.slice(0, 300), 4, async (item) => add(item, await previewImage(item.page!, signal)))
+  // 5. Wikis that ask apps to stay off their API (Mario Wiki): the picture each article shows in link
+  //    previews, reading only the top of the page. Articles are guessed from the name if the AI gave none.
+  const htmlWiki = wikis.find((w) => { const t = target(`${w}/wiki/x`); return !!t && 'html' in t })
+  const pagesToRead = missing().flatMap((item) => {
+    const url = item.page && 'html' in (target(item.page) ?? {}) ? item.page : htmlWiki ? articleUrl(htmlWiki, item.name) : undefined
+    return url ? [{ item, url }] : []
+  })
+  if (pagesToRead.length) progress(`Reading ${pagesToRead.length} item pages`)
+  await pool(pagesToRead.slice(0, 300), 4, async ({ item, url }) => add(item, await previewImage(url, signal)))
 
-  // 5. A picture the AI saw on a page. It's checked when downloaded, since a made-up address won't load.
+  // 6. A picture address the AI gave. It's checked when downloaded, since a made-up address won't load.
   for (const item of items) add(item, item.hint)
 
   for (const item of items) {
@@ -80,9 +99,46 @@ export async function findPictures(items: LiteItem[], sources: string[], signal:
   }
 }
 
+/** What identifies an item across lists: its pages, and its name within the same fan wiki. */
+function identities(item: LiteItem, list: LiteList) {
+  const keys: string[] = []
+  if (item.page) keys.push(`page:${pathKey(item.page, item.page)}`)
+  if (item.wiki) keys.push(`wiki:${item.wiki.toLowerCase()}`)
+  // A bare name only means the same thing on the same topic's wiki: "Boo" in Mario isn't "Boo" in Pixar.
+  const hosts = [list.plan?.fan_wiki, ...(list.plan?.groups.flatMap((g) => g.sources) ?? [])]
+    .flatMap((u) => { try { return u ? [new URL(u).hostname] : [] } catch { return [] } })
+    .filter((h) => !h.endsWith('wikipedia.org'))
+  for (const host of new Set(hosts)) keys.push(`name:${normalize(item.name)}@${host}`)
+  return keys
+}
+
+/** Reuses pictures this phone already has from other lists, before searching the web. Returns how many. */
+export async function reusePictures(list: LiteList, items: LiteItem[]) {
+  const known = new Map<string, Pick<LiteItem, 'src' | 'pic'>>()
+  for (const other of await getLists()) {
+    if (other.id === list.id) continue
+    for (const item of other.items) {
+      if (!item.src && !item.pic) continue
+      for (const key of identities(item, other)) if (!known.has(key)) known.set(key, { src: item.src, pic: item.pic })
+    }
+  }
+  let reused = 0
+  for (const item of items) {
+    if (item.src || item.pic) continue
+    const hit = identities(item, list).map((k) => known.get(k)).find(Boolean)
+    if (!hit || (hit.src && item.rejected.includes(hit.src)) || (hit.pic && !(await getPic(hit.pic)))) continue
+    item.src = hit.src
+    item.pic = hit.pic
+    item.checked = true
+    if (hit.src && !item.alts.includes(hit.src)) item.alts.unshift(hit.src)
+    reused++
+  }
+  return reused
+}
+
 /** Gives each item without a picture the first candidate that works, saved on the phone when the site allows it. */
 export async function fetchPictures(items: LiteItem[], signal: AbortSignal, progress: Progress) {
-  const todo = items.filter((i) => !i.src && i.alts.length)
+  const todo = items.filter((i) => !i.src && !i.pic && i.alts.length)
   let done = 0
   await pool(todo, 4, async (item) => {
     await choose(item, signal)

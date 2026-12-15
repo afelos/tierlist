@@ -1,6 +1,7 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { availableModels, PREFERRED } from './gemini.ts'
-import { settings, usage } from './store.ts'
+import { tokens } from './stats.ts'
+import { knownLimit, settings, usageToday } from './store.ts'
 
 export function Settings() {
   const [key, setKey] = useState(settings.key)
@@ -10,6 +11,12 @@ export function Settings() {
   const [models, setModels] = useState<string[]>()
   const [status, setStatus] = useState('')
   const [error, setError] = useState('')
+  const [storage, setStorage] = useState<{ usage?: number; quota?: number }>()
+  const today = usageToday()
+
+  useEffect(() => {
+    navigator.storage?.estimate?.().then(setStorage, () => undefined)
+  }, [])
 
   async function test(event: React.FormEvent) {
     event.preventDefault()
@@ -71,7 +78,35 @@ export function Settings() {
           <option value="">Automatic (switches when a free daily limit runs out)</option>
           {[...new Set([...(models ?? []), ...PREFERRED, ...(model ? [model] : [])])].map((m) => <option key={m} value={m}>{m}</option>)}
         </select>
-        <p className="muted small">AI requests today: {usage()}. Free limits reset at midnight Pacific time.</p>
+      </section>
+
+      <section className="stack tight">
+        <h2>AI used today</h2>
+        {today.calls ? (
+          <table className="usage-table">
+            <thead><tr><th>Model</th><th>Requests</th><th>Tokens</th><th>Daily limit</th></tr></thead>
+            <tbody>
+              {Object.entries(today.models).map(([m, use]) => (
+                <tr key={m}><td>{m}</td><td>{use.calls}</td><td>{tokens(use.tokens)}</td><td>{knownLimit(m) ?? '?'}</td></tr>
+              ))}
+            </tbody>
+          </table>
+        ) : <p className="muted small">None yet today.</p>}
+        <p className="muted small">
+          Google doesn't publish the free limits. The app learns a model's daily limit the first time it runs out, and
+          then switches to the next model. Exact numbers are on{' '}
+          <a href="https://aistudio.google.com/rate-limit" target="_blank" rel="noreferrer">Google's usage page</a>{' '}
+          (signed in with the same account). Limits reset at midnight Pacific time.
+        </p>
+      </section>
+
+      <section className="stack tight">
+        <h2>Storage</h2>
+        <p className="muted small">
+          {storage?.usage !== undefined
+            ? `Lists and pictures use ${(storage.usage / 1e6).toFixed(1)} MB on this device${storage.quota ? `, of about ${(storage.quota / 1e9).toFixed(0)} GB the browser allows` : ''}. A list of 200 items with pictures is about 3 MB.`
+            : 'Lists and pictures are saved on this device.'}
+        </p>
       </section>
 
       <section className="stack tight">

@@ -25,7 +25,8 @@ export function usePictures(items: LiteItem[] | undefined) {
 
   useEffect(() => () => loaded.current.forEach((url) => URL.revokeObjectURL(url)), [])
 
-  return useCallback((item: LiteItem) => (item.pic ? urls.get(item.pic) : undefined) ?? item.src, [urls])
+  // A saved picture is shown only from the phone; falling back to the web copy while it loads would download it again.
+  return useCallback((item: LiteItem) => (item.pic ? urls.get(item.pic) : item.src), [urls])
 }
 
 export function useList(id: string) {

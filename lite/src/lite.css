@@ -5,3 +5,11 @@ select { width: 100%; min-height: 44px; padding: 0 10px; border: 1px solid var(-
 .alt { width: 72px; height: 72px; padding: 3px; background: #e9e9ec; }
 .alt img { width: 100%; height: 100%; object-fit: contain; }
 .notice a { color: var(--accent); }
+.tier-edit { display: flex; align-items: center; gap: 6px; }
+.tier-edit input[type=color] { flex: none; width: 44px; height: 40px; padding: 2px; border: 1px solid var(--line); background: var(--panel); cursor: pointer; }
+.tier-edit input:not([type=color]) { flex: 1; min-width: 0; width: auto; }
+.tier-edit button { flex: none; min-width: 36px; padding: 0 8px; }
+.stats { margin: 0; }
+.usage-table { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
+.usage-table td, .usage-table th { padding: 6px 4px; border-bottom: 1px solid var(--line); text-align: left; }
+.usage-table td:not(:first-child), .usage-table th:not(:first-child) { text-align: right; }

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { ErrorBoundary } from './ErrorBoundary.tsx'
 import { Home } from './Home.tsx'
 import { ListScreen } from './ListScreen.tsx'
 import { Settings } from './Settings.tsx'
@@ -16,6 +17,15 @@ function useHash() {
 
 export function App() {
   const hash = useHash()
+  // Keyed by address, so going anywhere else after a crash starts clean.
+  return (
+    <ErrorBoundary key={hash}>
+      <Screen hash={hash} />
+    </ErrorBoundary>
+  )
+}
+
+function Screen({ hash }: { hash: string }) {
   const list = hash.match(/^#\/l\/(\w+)/)?.[1]
   if (list) return <ListScreen key={list} id={list} />
   const shared = hash.match(/^#\/s\/([\w-]+)/)?.[1]

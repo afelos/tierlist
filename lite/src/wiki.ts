@@ -71,6 +71,84 @@ export function target(url: string): Target | undefined {
 
 export const WIKIPEDIA = 'https://en.wikipedia.org/w/api.php'
 
+const apis = new Map<string, Promise<string | undefined>>()
+
+/** The MediaWiki API of a site, from any of its URLs, if it has one we may use. */
+export function apiFor(url: string, signal?: AbortSignal): Promise<string | undefined> {
+  let u: URL
+  try {
+    u = new URL(url)
+  } catch {
+    return Promise.resolve(undefined)
+  }
+  if (u.protocol !== 'https:' || NO_API.has(u.hostname)) return Promise.resolve(undefined)
+  if (!apis.has(u.origin)) {
+    apis.set(u.origin, (async () => {
+      const candidates = u.hostname.endsWith('.fandom.com') ? ['/api.php'] : ['/w/api.php', '/api.php']
+      for (const path of candidates) {
+        try {
+          const data = await getJson(`${u.origin}${path}?${query({ action: 'query', meta: 'siteinfo' })}`, signal)
+          if (data.query?.general) return `${u.origin}${path}`
+        } catch {
+          // try the next one
+        }
+      }
+      return undefined
+    })())
+  }
+  return apis.get(u.origin)!
+}
+
+/** The address of a wiki article, from the wiki's address and the article's title. */
+export function articleUrl(wiki: string, title: string) {
+  const u = new URL(wiki)
+  const path = encodeURIComponent(title.replace(/ /g, '_')).replace(/%2F/g, '/').replace(/%3A/g, ':').replace(/%2C/g, ',')
+  return NO_API.has(u.hostname) ? `${u.origin}/${path}` : `${u.origin}/wiki/${path}`
+}
+
+/** Two names for the same thing: equal, or one inside the other and nearly as long. */
+function sameName(a: string, b: string) {
+  const x = normalize(a)
+  const y = normalize(b)
+  if (!x || !y) return false
+  if (x === y) return true
+  const [short, long] = x.length < y.length ? [x, y] : [y, x]
+  return short.length >= 5 && long.includes(short) && short.length / long.length >= 0.6
+}
+
+/**
+ * Pictures for items by name on a wiki: first as exact article titles in batches, then one search each
+ * for the rest. A search result only counts if its title is the item's name.
+ */
+export async function searchPictures(api: string, names: string[], signal?: AbortSignal, limit = 200) {
+  const found = new Map<string, string>()
+  const titles = names.map((n) => n.replace(/\s*\(.*?\)\s*/g, ' ').trim())
+  const exact = await pageImages(api, titles, signal)
+  names.forEach((name, i) => {
+    const src = exact.get(titles[i]!)
+    if (src) found.set(name, src)
+  })
+  const rest = names.filter((n) => !found.has(n)).slice(0, limit)
+  let next = 0
+  await Promise.all(Array.from({ length: Math.min(3, rest.length) }, async () => {
+    while (next < rest.length) {
+      const name = rest[next++]!
+      try {
+        const data = await getJson(`${api}?${query({
+          action: 'query', generator: 'search', gsrsearch: name.replace(/\s*\(.*?\)\s*/g, ' ').trim(), gsrlimit: '5',
+          prop: 'pageimages', piprop: 'thumbnail', pithumbsize: '320', pilicense: 'any',
+        })}`, signal)
+        const pages = (data.query?.pages ?? []).sort((a: any, b: any) => (a.index ?? 0) - (b.index ?? 0))
+        const page = pages.find((p: any) => p.thumbnail?.source && sameName(p.title, name) && !/^List of/i.test(p.title))
+        if (page) found.set(name, absolute(page.thumbnail.source, api)!)
+      } catch {
+        if (signal?.aborted) throw signal.reason
+      }
+    }
+  }))
+  return found
+}
+
 /** Pages on English Wikipedia that match a search, to point the AI at real list pages. */
 export async function searchWikipedia(text: string, signal?: AbortSignal): Promise<{ title: string; url: string }[]> {
   try {

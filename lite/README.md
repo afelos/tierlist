@@ -44,6 +44,10 @@ Cloudflare Pages, a repo's `docs/` folder…).
   fills them.
 - Free-plan requests may be used by Google to improve its products. Don't type anything private.
 - Keep the app open while a list is being made. If it's closed part way, it continues from where it stopped.
+- Pictures don't use AI requests. They come from the item's own wiki page, a search of the topic's fan wiki by name,
+  and Wikipedia. Pictures already saved for another list on the same phone are reused instead of downloaded.
+- Settings shows the AI requests and tokens used today per model. Google doesn't publish the free daily limits; the
+  app learns each model's limit the first time it runs out. Each list records how long it took and what it used.
 - Pictures come from Wikipedia and fan wikis that let apps read them. Sites that don't still show their pictures,
   but those can't be saved for offline use or drawn into ranking images.
 

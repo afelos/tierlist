@@ -28,9 +28,11 @@ type Props<T extends Entry> = {
   /** URL of the item's picture, if it has one. */
   pictureOf: (item: T) => string | undefined
   onDetails: (item: T) => void
+  /** Opens a tier editor, if the app has one. */
+  onEditTiers?: () => void
 }
 
-export function BoardView<T extends Entry>({ t, rows, update, pictureOf, onDetails }: Props<T>) {
+export function BoardView<T extends Entry>({ t, rows, update, pictureOf, onDetails, onEditTiers }: Props<T>) {
   const slides = useMemo(() => makeSlides(t.items, t.groups, t.slideSize), [t.items, t.groups, t.slideSize])
   const [chosen, setChosen] = useState(0)
   const [selected, setSelected] = useState<string>()
@@ -58,6 +60,11 @@ export function BoardView<T extends Entry>({ t, rows, update, pictureOf, onDetai
     // Tapping through the tray is the one-at-a-time mode, so move on to the next one.
     const at = unranked.indexOf(item)
     setSelected(tier && at >= 0 ? (unranked[at + 1] ?? unranked.find((i) => i !== item))?.id : undefined)
+  }
+
+  function skip(item: T) {
+    const at = unranked.indexOf(item)
+    setSelected((unranked[at + 1] ?? unranked[0])?.id)
   }
 
   function drop({ active, over }: DragEndEvent) {
@@ -107,7 +114,7 @@ export function BoardView<T extends Entry>({ t, rows, update, pictureOf, onDetai
 
       <div className="board">
         {ranked.map(({ tier, items }) => (
-          <Row key={tier.id} tier={tier} onPick={current ? () => place(current, tier) : undefined}>
+          <Row key={tier.id} tier={tier} onPick={current ? () => place(current, tier) : onEditTiers}>
             {items.filter((i) => visibleIds.has(i.id)).map(tile)}
           </Row>
         ))}
@@ -122,8 +129,13 @@ export function BoardView<T extends Entry>({ t, rows, update, pictureOf, onDetai
                 <strong>{current.name}</strong>
                 <small className="muted">{current.groups.join(', ')}</small>
               </span>
-              {placed.has(current.id) && <button className="quiet" onClick={() => place(current, null)}>Unrank</button>}
+              {placed.has(current.id) ? (
+                <button className="quiet" onClick={() => place(current, null)}>Unrank</button>
+              ) : (
+                unranked.length > 1 && <button className="quiet" onClick={() => skip(current)}>Skip</button>
+              )}
               <button className="quiet" onClick={() => onDetails(current)}>Edit</button>
+              <button onClick={() => setSelected(undefined)}>Done</button>
             </div>
             <div className="tier-buttons">
               {t.tiers.map((tier) => (
@@ -135,12 +147,14 @@ export function BoardView<T extends Entry>({ t, rows, update, pictureOf, onDetai
           <div className="tray-head">
             {unranked.length ? (
               <>
-                <span className="muted small">{unranked.length} left. Drag, or tap one.</span>
+                <span className="muted small grow">{unranked.length} left. Drag, or tap one.</span>
+                {onEditTiers && <button className="quiet" onClick={onEditTiers}>Tiers</button>}
                 <button onClick={() => setSelected(unranked[0]!.id)}>One by one</button>
               </>
             ) : (
               <>
-                <span>All ranked here.</span>
+                <span className="grow">All ranked here.</span>
+                {onEditTiers && <button className="quiet" onClick={onEditTiers}>Tiers</button>}
                 {index >= 0 && index + 1 < slides.length && (
                   <button className="primary" onClick={() => go(index + 1)}>Next slide</button>
                 )}
