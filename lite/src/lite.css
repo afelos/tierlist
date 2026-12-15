@@ -1,0 +1,7 @@
+select { width: 100%; min-height: 44px; padding: 0 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: inherit; font: inherit; }
+.file-button { position: relative; overflow: hidden; }
+.file-button input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+.alts { display: flex; flex-wrap: wrap; gap: 6px; }
+.alt { width: 72px; height: 72px; padding: 3px; background: #e9e9ec; }
+.alt img { width: 100%; height: 100%; object-fit: contain; }
+.notice a { color: var(--accent); }

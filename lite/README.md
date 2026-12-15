@@ -1,0 +1,57 @@
+# Tier Lists (lite)
+
+The free version: a web app that runs entirely on the phone. No server, no hosting bill, no AI bill.
+
+- **AI:** Google Gemini's free plan, called straight from the phone with a key saved on that phone.
+- **Storage:** lists, rankings and pictures are saved on the phone (IndexedDB). Nothing is uploaded anywhere.
+- **Hosting:** any free static host. It's just files.
+- **Sharing:** a template goes as a link (or a small file when it's big). The person opening it needs no key.
+
+## Put it online (GitHub Pages, free)
+
+1. Make a GitHub account and a new **public** repository (Pages is free for public repos). The code has no keys or
+   personal data in it.
+2. Push this project to it:
+   ```sh
+   git init -b main
+   git add .
+   git commit -m "Tier lists"
+   git remote add origin https://github.com/YOUR-NAME/YOUR-REPO.git
+   git push -u origin main
+   ```
+3. In the repository: **Settings → Pages → Build and deployment → Source: GitHub Actions**.
+4. The "Publish lite app" workflow runs on each push. When it's green, the app is at
+   `https://YOUR-NAME.github.io/YOUR-REPO/`.
+
+Without git: run `npm run lite:build` and upload the contents of `lite/dist/` to any static host (Netlify Drop,
+Cloudflare Pages, a repo's `docs/` folder…).
+
+## Set up the phone
+
+1. Open the address on the phone. Android Chrome: menu → **Add to Home screen** (or **Install app**). iPhone Safari:
+   Share → **Add to Home Screen**.
+2. Get a Gemini key: sign in at <https://aistudio.google.com/apikey> with the Google account made for this, and
+   **Create API key**. Don't turn on billing for that account; then the key can never cost money.
+3. In the app: **Settings** → paste the key → **Save and test**. Add a name, which is shown on shared rankings.
+
+## Limits worth knowing
+
+- Google doesn't publish the free daily limits. A list takes about 2 requests plus one per group (at most 8 groups
+  get their own request), plus one to check pictures. "Fix it" is one request. When a model's daily limit runs out,
+  the app moves to the next free model; when all are out, it says so. Limits reset at midnight Pacific time.
+- Gemini's free plan has no Google Search, so lists come from what the AI knows plus the wiki pages it reads (the
+  app gives it real Wikipedia pages and the fan wikis it names). Very long or very new lists can have gaps; "Fix it"
+  fills them.
+- Free-plan requests may be used by Google to improve its products. Don't type anything private.
+- Keep the app open while a list is being made. If it's closed part way, it continues from where it stopped.
+- Pictures come from Wikipedia and fan wikis that let apps read them. Sites that don't still show their pictures,
+  but those can't be saved for offline use or drawn into ranking images.
+
+## Code
+
+`lite/src`: `gemini.ts` (API calls, free-model fallback, limits), `build.ts` (plan → items → pictures → check, fix,
+undo), `prompts.ts`, `pictures.ts` (finding, saving and checking pictures), `wiki.ts` (Wikipedia and MediaWiki APIs,
+page previews, list pages), `share.ts` (links and files), `store.ts` (IndexedDB and settings). The board, slides and
+ranking images are shared with the full app (`src/BoardView.tsx`, `src/exportImages.ts`, `shared/`).
+
+Develop with `npm run lite:dev`; build with `npm run lite:build`.

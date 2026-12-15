@@ -1,0 +1,287 @@
+import { countCall, pacificDay, settings } from './store.ts'
+
+/**
+ * Free models, best first. Each has its own daily limit, so when one runs out the next one takes over.
+ * The list is checked against what the key can actually use.
+ */
+export const PREFERRED = [
+  'gemini-4-hydrogen',
+  'gemini-3.8-flash',
+  'gemini-3.6-flash',
+  'gemini-3-flash-preview',
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
+  'gemini-flash-latest',
+]
+
+// Tests point this at a fake server. A link can't change it.
+const base = () => localStorage.getItem('gemini-base') ?? 'https://generativelanguage.googleapis.com'
+
+export class AIError extends Error {
+  kind: 'key' | 'quota' | 'blocked' | 'network' | 'other'
+  constructor(kind: AIError['kind'], message: string) {
+    super(message)
+    this.kind = kind
+  }
+}
+
+export type Part = { text: string } | { inlineData: { mimeType: string; data: string } }
+
+export type Ask = {
+  system: string
+  parts: Part[]
+  /** Gemini's schema format (OpenAPI subset). */
+  schema?: object
+  /** Lets the model read the web pages whose URLs are in the prompt. */
+  readUrls?: boolean
+  maxTokens?: number
+  signal?: AbortSignal
+  /** Progress messages, such as waiting for a per-minute limit. */
+  onWait?: (message: string) => void
+}
+
+export type Answer<T> = { value: T; truncated: boolean; model: string; read: string[] }
+
+async function call(model: string, body: object, signal?: AbortSignal) {
+  let response: Response
+  try {
+    response = await fetch(`${base()}/v1beta/models/${model}:generateContent`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-goog-api-key': settings.key },
+      body: JSON.stringify(body),
+      signal,
+    })
+  } catch (error) {
+    if (signal?.aborted) throw error
+    throw new AIError('network', "Couldn't reach the AI. Check the internet connection.")
+  }
+  countCall()
+  const data = await response.json().catch(() => ({}))
+  return { status: response.status, data }
+}
+
+type Failure = { status: number; message: string; daily: boolean; retryAfter: number }
+
+function failure(status: number, data: any): Failure {
+  const error = data?.error ?? {}
+  const details: any[] = error.details ?? []
+  const quotaIds = details.flatMap((d) => d.violations ?? []).map((v: any) => `${v.quotaId ?? ''} ${v.quotaMetric ?? ''}`).join(' ')
+  const delay = details.find((d) => d.retryDelay)?.retryDelay as string | undefined
+  return {
+    status,
+    message: String(error.message ?? ''),
+    daily: /per ?day|PerDay|daily/i.test(`${quotaIds} ${error.message ?? ''}`),
+    retryAfter: delay ? Math.ceil(parseFloat(delay)) : 20,
+  }
+}
+
+const exhaustedKey = (model: string) => `exhausted:${model}:${pacificDay()}`
+
+function hoursToReset() {
+  const now = new Date()
+  const pacific = new Date(now.toLocaleString('en-US', { timeZone: 'America/Los_Angeles' }))
+  const midnight = new Date(pacific)
+  midnight.setHours(24, 0, 0, 0)
+  return Math.max(1, Math.round((midnight.getTime() - pacific.getTime()) / 3_600_000))
+}
+
+const sleep = (ms: number, signal?: AbortSignal) =>
+  new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(resolve, ms)
+    signal?.addEventListener('abort', () => {
+      clearTimeout(timer)
+      reject(signal.reason)
+    }, { once: true })
+  })
+
+/** Models this key can use, in our order of preference. */
+export async function availableModels(): Promise<string[]> {
+  const cached = sessionStorage.getItem('models')
+  if (cached) return JSON.parse(cached)
+  let response: Response
+  try {
+    response = await fetch(`${base()}/v1beta/models?pageSize=1000`, { headers: { 'x-goog-api-key': settings.key } })
+  } catch {
+    throw new AIError('network', "Couldn't reach Google. Check the internet connection.")
+  }
+  const data = await response.json().catch(() => ({}))
+  if (!response.ok) throw keyError(failure(response.status, data))
+  const names = new Set<string>(
+    (data.models ?? [])
+      .filter((m: any) => !m.supportedGenerationMethods || m.supportedGenerationMethods.includes('generateContent'))
+      .map((m: any) => String(m.name).replace(/^models\//, '')),
+  )
+  const models = PREFERRED.filter((m) => names.has(m))
+  // A newer flash model we don't know yet is still better than nothing.
+  if (!models.length) models.push(...[...names].filter((n) => /^gemini-[\d.]+-flash/.test(n) && !/image|tts|live|audio/.test(n)).sort().reverse())
+  sessionStorage.setItem('models', JSON.stringify(models))
+  return models
+}
+
+function keyError(f: Failure) {
+  if (f.status === 400 && /api key/i.test(f.message)) return new AIError('key', 'That key was not accepted. Check it in Settings.')
+  if (f.status === 401 || f.status === 403) return new AIError('key', 'That key was not accepted. Check it in Settings.')
+  return new AIError('other', f.message || `The AI service answered with an error (${f.status}).`)
+}
+
+/** Asks Gemini for JSON, trying the next free model when one runs out of its daily limit. */
+export async function ask<T>(request: Ask): Promise<Answer<T>> {
+  if (!settings.key) throw new AIError('key', 'Add your Gemini key in Settings first.')
+  const chosen = settings.model
+  const models = chosen ? [chosen] : await availableModels()
+  if (!models.length) throw new AIError('key', "This key can't use any of the free Gemini models.")
+
+  let lastQuota = false
+  for (const model of models) {
+    if (!chosen && localStorage.getItem(exhaustedKey(model))) {
+      lastQuota = true
+      continue
+    }
+    try {
+      return await askModel<T>(model, request)
+    } catch (error) {
+      if (!(error instanceof Skip)) throw error
+      lastQuota ||= error.quota
+      if (error.quota) localStorage.setItem(exhaustedKey(model), '1')
+    }
+  }
+  if (lastQuota) {
+    throw new AIError('quota', `The free AI limit for today is used up. It resets in about ${hoursToReset()} hours.`)
+  }
+  throw new AIError('other', 'The AI is not available right now. Try again in a few minutes.')
+}
+
+/** This model can't answer now; try the next one. */
+class Skip extends Error {
+  quota: boolean
+  constructor(quota: boolean) {
+    super('skip')
+    this.quota = quota
+  }
+}
+
+async function askModel<T>(model: string, request: Ask): Promise<Answer<T>> {
+  // Some models reject some options. Each one is dropped once if the model complains about it.
+  let thinking = true
+  let schema = !!request.schema
+  let tools = !!request.readUrls
+  let maxTokens = request.maxTokens ?? 32768
+  let busy = 0
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const instructions = schema || !request.schema
+      ? request.system
+      : `${request.system}\n\nReply with one JSON object only, no other text, matching this schema:\n${JSON.stringify(request.schema)}`
+    const body = {
+      systemInstruction: { parts: [{ text: instructions }] },
+      contents: [{ role: 'user', parts: request.parts }],
+      tools: tools ? [{ urlContext: {} }] : undefined,
+      generationConfig: {
+        maxOutputTokens: maxTokens,
+        ...(thinking ? { thinkingConfig: { thinkingLevel: 'low' } } : {}),
+        ...(schema ? { responseMimeType: 'application/json', responseSchema: request.schema } : {}),
+      },
+    }
+    const { status, data } = await call(model, body, request.signal)
+    if (status === 200) return parseAnswer<T>(model, data, !!request.schema)
+
+    const f = failure(status, data)
+    if (status === 404) throw new Skip(false)
+    if (status === 429) {
+      if (f.daily || f.retryAfter > 90) throw new Skip(true)
+      request.onWait?.(`Waiting ${f.retryAfter}s for the free per-minute limit`)
+      await sleep(f.retryAfter * 1000 + 500, request.signal)
+      continue
+    }
+    if (status >= 500) {
+      if (++busy > 2) throw new Skip(false)
+      request.onWait?.('The AI is busy, retrying')
+      await sleep(4000 * busy, request.signal)
+      continue
+    }
+    if (status === 400 && thinking && /think/i.test(f.message)) {
+      thinking = false
+      continue
+    }
+    if (status === 400 && maxTokens > 8192 && /output.?tokens/i.test(f.message)) {
+      maxTokens = 8192
+      continue
+    }
+    if (status === 400 && schema && /schema|mime|json/i.test(f.message)) {
+      schema = false
+      continue
+    }
+    if (status === 400 && tools && /tool|url.?context/i.test(f.message)) {
+      // Without page reading the AI works from what it knows, which is still worth having.
+      tools = false
+      continue
+    }
+    if (status === 400 && /not (supported|found)|unsupported model/i.test(f.message)) throw new Skip(false)
+    throw keyError(f)
+  }
+  throw new Skip(false)
+}
+
+function parseAnswer<T>(model: string, data: any, json: boolean): Answer<T> {
+  const candidate = data.candidates?.[0]
+  if (!candidate) {
+    const reason = data.promptFeedback?.blockReason
+    throw new AIError('blocked', reason ? `The AI refused this request (${reason}).` : 'The AI gave no answer.')
+  }
+  const text = (candidate.content?.parts ?? [])
+    .filter((p: any) => !p.thought && typeof p.text === 'string')
+    .map((p: any) => p.text)
+    .join('')
+  const truncated = candidate.finishReason === 'MAX_TOKENS'
+  if (!text && candidate.finishReason && !['STOP', 'MAX_TOKENS'].includes(candidate.finishReason)) {
+    throw new AIError('blocked', `The AI stopped without an answer (${candidate.finishReason}).`)
+  }
+  const read = (candidate.urlContextMetadata?.urlMetadata ?? [])
+    .filter((u: any) => /SUCCESS/.test(u.urlRetrievalStatus ?? ''))
+    .map((u: any) => String(u.retrievedUrl))
+  if (!json) return { value: text as T, truncated, model, read }
+  const value = parseJson(text)
+  if (value === undefined) throw new AIError('other', "The AI's answer was cut off or malformed. Try again.")
+  return { value: value as T, truncated, model, read }
+}
+
+/** Parses JSON from a model, including fenced JSON and answers cut off part way through a list. */
+export function parseJson(text: string): unknown {
+  const start = text.search(/[[{]/)
+  if (start < 0) return undefined
+  const body = text.slice(start).replace(/```\s*$/, '').trim()
+  try {
+    return JSON.parse(body)
+  } catch {
+    return salvage(body)
+  }
+}
+
+/** Cuts a truncated JSON document back to its last complete list entry and closes it. */
+function salvage(text: string): unknown {
+  const stack: string[] = []
+  let inString = false
+  let escaped = false
+  const cuts: { at: number; closers: string }[] = []
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]!
+    if (inString) {
+      if (escaped) escaped = false
+      else if (c === '\\') escaped = true
+      else if (c === '"') inString = false
+      continue
+    }
+    if (c === '"') inString = true
+    else if (c === '{') stack.push('}')
+    else if (c === '[') stack.push(']')
+    else if (c === '}' || c === ']') stack.pop()
+    else if (c === ',' && stack.at(-1) === ']') cuts.push({ at: i, closers: [...stack].reverse().join('') })
+  }
+  for (const cut of cuts.reverse()) {
+    try {
+      return JSON.parse(text.slice(0, cut.at) + cut.closers)
+    } catch {
+      // try an earlier cut
+    }
+  }
+  return undefined
+}
