@@ -1,4 +1,4 @@
-import { countCall, learnLimit, pacificDay, settings } from './store.ts'
+import { countCall, learnLimit, learnMinuteLimit, minuteLimit, pacificDay, resetTime, settings } from './store.ts'
 
 /**
  * Free models, best first. Each has its own daily limit, so when one runs out the next one takes over.
@@ -79,12 +79,23 @@ function failure(status: number, data: any): Failure {
 
 const exhaustedKey = (model: string) => `exhausted:${model}:${pacificDay()}`
 
-function hoursToReset() {
-  const now = new Date()
-  const pacific = new Date(now.toLocaleString('en-US', { timeZone: 'America/Los_Angeles' }))
-  const midnight = new Date(pacific)
-  midnight.setHours(24, 0, 0, 0)
-  return Math.max(1, Math.round((midnight.getTime() - pacific.getTime()) / 3_600_000))
+/** Recent request times per model, to stay under the per-minute limit instead of being refused. */
+const recent = new Map<string, number[]>()
+
+async function pace(model: string, signal?: AbortSignal, onWait?: (message: string) => void) {
+  const limit = minuteLimit(model)
+  for (;;) {
+    const now = Date.now()
+    const times = (recent.get(model) ?? []).filter((t) => now - t < 60_000)
+    recent.set(model, times)
+    if (times.length < limit) {
+      times.push(now)
+      return
+    }
+    const wait = times[0]! + 60_500 - now
+    onWait?.(`Waiting ${Math.ceil(wait / 1000)}s: the free plan allows ${limit} AI requests a minute`)
+    await sleep(wait, signal)
+  }
 }
 
 const sleep = (ms: number, signal?: AbortSignal) =>
@@ -148,7 +159,8 @@ export async function ask<T>(request: Ask): Promise<Answer<T>> {
     }
   }
   if (lastQuota) {
-    throw new AIError('quota', `The free AI limit for today is used up. It resets in about ${hoursToReset()} hours.`)
+    const reset = resetTime()
+    throw new AIError('quota', `The free AI limit for today is used up. It resets at ${reset.label} (in about ${reset.hours} hours).`)
   }
   throw new AIError('other', 'The AI is not available right now. Try again in a few minutes.')
 }
@@ -183,6 +195,7 @@ async function askModel<T>(model: string, request: Ask): Promise<Answer<T>> {
         ...(schema ? { responseMimeType: 'application/json', responseSchema: request.schema } : {}),
       },
     }
+    await pace(model, request.signal, request.onWait)
     const { status, data } = await call(model, body, request.signal)
     const tokens = Number(data?.usageMetadata?.totalTokenCount) || 0
     // Refused requests don't count against Google's limits, so only answered ones are counted.
@@ -193,7 +206,7 @@ async function askModel<T>(model: string, request: Ask): Promise<Answer<T>> {
     }
 
     const f = failure(status, data)
-    if (status === 429 && f.daily && f.limit) learnLimit(model, f.limit)
+    if (status === 429 && f.limit) (f.daily ? learnLimit : learnMinuteLimit)(model, f.limit)
     if (status === 404) throw new Skip(false)
     if (status === 429) {
       if (f.daily || f.retryAfter > 90) throw new Skip(true)

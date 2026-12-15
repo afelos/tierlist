@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { confirm, plan } from './build.ts'
+import { confirm, plan, requestsFor } from './build.ts'
 import type { LiteList } from './types.ts'
 
 export function Confirm({ list }: { list: LiteList }) {
@@ -15,7 +15,7 @@ export function Confirm({ list }: { list: LiteList }) {
     setIncluded(next)
   }
 
-  const requests = Math.min(included.size, 8) + 1
+  const requests = requestsFor(p, [...included])
 
   return (
     <div className="page stack">

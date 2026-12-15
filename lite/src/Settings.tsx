@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { availableModels, PREFERRED } from './gemini.ts'
 import { tokens } from './stats.ts'
-import { knownLimit, settings, usageToday } from './store.ts'
+import { knownLimit, resetTime, settings, usageToday } from './store.ts'
 
 export function Settings() {
   const [key, setKey] = useState(settings.key)
@@ -96,7 +96,8 @@ export function Settings() {
           Google doesn't publish the free limits. The app learns a model's daily limit the first time it runs out, and
           then switches to the next model. Exact numbers are on{' '}
           <a href="https://aistudio.google.com/rate-limit" target="_blank" rel="noreferrer">Google's usage page</a>{' '}
-          (signed in with the same account). Limits reset at midnight Pacific time.
+          (signed in with the same account). Daily limits reset at midnight Pacific time, which is {resetTime().label} here.
+          The app also keeps to 5 requests a minute, the free plan's limit, by waiting rather than being refused.
         </p>
       </section>
 

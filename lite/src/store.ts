@@ -121,8 +121,27 @@ export function countCall(model: string, tokens: number) {
   localStorage.setItem('usage', JSON.stringify(usage))
 }
 
-/** A model's daily request limit, learned from Google's message when it ran out. Google doesn't publish them. */
-export const knownLimit = (model: string) => Number(localStorage.getItem(`limit:${model}`)) || undefined
+/** Free limits seen on Google's usage page (aistudio.google.com/rate-limit) in December 2026. */
+const FREE_LIMITS: Record<string, { rpm: number; rpd: number }> = {
+  'gemini-4-hydrogen': { rpm: 5, rpd: 20 },
+}
+
+/** A model's daily request limit: learned from Google's message when it ran out, or the known free limit. */
+export const knownLimit = (model: string) => Number(localStorage.getItem(`limit:${model}`)) || FREE_LIMITS[model]?.rpd
 export const learnLimit = (model: string, limit: number) => localStorage.setItem(`limit:${model}`, String(limit))
+
+/** Requests per minute a model allows. Unknown ones are assumed to allow 5, the lowest seen. */
+export const minuteLimit = (model: string) => Number(localStorage.getItem(`rpm:${model}`)) || FREE_LIMITS[model]?.rpm || 5
+export const learnMinuteLimit = (model: string, limit: number) => localStorage.setItem(`rpm:${model}`, String(limit))
+
+/** When the daily limits reset: midnight Pacific time, as a time on this device's clock. */
+export function resetTime() {
+  const now = new Date()
+  const pacific = new Date(now.toLocaleString('en-US', { timeZone: 'America/Los_Angeles' }))
+  const midnight = new Date(pacific)
+  midnight.setHours(24, 0, 0, 0)
+  const at = new Date(now.getTime() + (midnight.getTime() - pacific.getTime()))
+  return { at, label: at.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }), hours: Math.max(1, Math.round((at.getTime() - now.getTime()) / 3_600_000)) }
+}
 
 export const pacificDay = () => new Date().toLocaleDateString('en-CA', { timeZone: 'America/Los_Angeles' })

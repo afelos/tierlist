@@ -1,4 +1,4 @@
-import { knownLimit, usageToday } from './store.ts'
+import { knownLimit, resetTime, usageToday } from './store.ts'
 
 export function duration(seconds: number) {
   if (seconds < 60) return `${seconds} s`
@@ -21,5 +21,5 @@ export function todayLine() {
     const limit = knownLimit(model)
     return limit ? [`${use.calls} of ${limit} on ${model}`] : []
   })
-  return `AI used today: ${today.calls} request${today.calls === 1 ? '' : 's'}, ${tokens(today.tokens)} tokens${limits.length ? ` (${limits.join(', ')})` : ''}.`
+  return `AI used today: ${today.calls} request${today.calls === 1 ? '' : 's'}, ${tokens(today.tokens)} tokens${limits.length ? ` (${limits.join(', ')})` : ''}. Resets at ${resetTime().label}.`
 }

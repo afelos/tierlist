@@ -124,10 +124,19 @@ export async function confirm(id: string, confirmation: Confirmation) {
 
 // Building
 
-/** One request per group, or per few groups when there are many, so the free daily limit goes further. */
+/** Items one answer can hold comfortably. Requests are what the free plan runs out of, so a list is asked for in as few as possible. */
+const PER_REQUEST = 250
+
+/** AI requests a list will take: one per part, and one to check the pictures. */
+export function requestsFor(plan: Plan, included: string[]) {
+  const groups = plan.groups.filter((g) => included.includes(g.id)).length
+  return Math.min(Math.max(groups, 1), Math.max(1, Math.ceil(plan.estimated_items / PER_REQUEST))) + 1
+}
+
+/** The groups split into as few requests as the list's size allows. */
 function chunks(list: LiteList) {
   const groups = list.plan!.groups.filter((g) => list.confirmation!.included.includes(g.id))
-  const count = Math.min(groups.length, 8)
+  const count = Math.min(groups.length, Math.max(1, Math.ceil(list.plan!.estimated_items / PER_REQUEST)))
   const parts: (typeof groups)[] = []
   groups.forEach((g, i) => {
     const at = Math.floor((i * count) / groups.length)
@@ -194,10 +203,10 @@ export function build(id: string) {
       list.stats!.seconds += Math.round((Date.now() - started) / 1000)
     }
     try {
-      // Groups are asked for three at a time, which is quicker and stays within the free per-minute limits.
+      // Very big lists come in parts, two at a time.
       const todo = chunks(list).filter((c) => !list.done.includes(c.key))
       report(job, `Listing ${todo.map((c) => c.labels.join(', ')).join(', ')}`)
-      await pool(todo, 3, async (chunk) => {
+      await pool(todo, 2, async (chunk) => {
         const names: string[] = []
         // A long answer can be cut off; then ask for the rest, at most twice.
         for (let round = 0; round < 3; round++) {

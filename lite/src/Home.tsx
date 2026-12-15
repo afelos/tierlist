@@ -70,7 +70,7 @@ export function Home() {
           ))}
         </div>
         <button className="primary" disabled={!prompt.trim() || busy || !hasKey}>Make template</button>
-        {hasKey && <p className="muted small">{todayLine()} Free limits reset at midnight Pacific time.</p>}
+        {hasKey && <p className="muted small">{todayLine()}</p>}
         {error && <p className="error">{error}</p>}
       </form>
 
