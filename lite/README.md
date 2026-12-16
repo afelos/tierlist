@@ -45,7 +45,15 @@ Cloudflare Pages, a repo's `docs/` folder…).
 - Free-plan requests may be used by Google to improve its products. Don't type anything private.
 - Keep the app open while a list is being made. If it's closed part way, it continues from where it stopped.
 - Pictures don't use AI requests. They come from the item's own wiki page, a search of the topic's fan wikis by name,
-  and Wikipedia. Pictures already saved for another list on the same phone are reused instead of downloaded.
+  and Wikipedia: the item's article, then "Name (video game)"-style titles 50 at a time, then a search by name. When
+  an article's top picture is a wide logo, Wikipedia doesn't offer it as the article's picture, so the app reads the
+  top of the article for it. Pictures already saved for another list on the same phone are reused.
+- Wikimedia allows a browser about 200 API requests a minute, 3 at a time. The app spaces its Wikipedia requests and
+  waits out "too many requests" answers as the site asks, instead of treating them as "no picture".
+- Answers are streamed, so the screen shows the list being written ("Writing the list: 42 items so far"). The app only
+  gives up on a request when Google sends nothing for 2½ minutes before the answer starts, or 90 seconds during it.
+  Then it tries again without reading web pages (Google's page reader can get stuck on a site), then on the next model.
+- Extra tier rows asked for in the request ("a row for games I haven't played") are set up from the start.
 - Forms and versions ("Mega Charizard X", "Alolan Raichu") usually lead to their subject's wiki page; the app then
   looks for the form's own file on that page instead of using the page's main picture. Pokémon lists get official
   artwork from PokeAPI first (`pokemon.ts`), since Bulbapedia turns browsers' requests away.
@@ -64,3 +72,9 @@ page previews, list pages), `share.ts` (links and files), `store.ts` (IndexedDB 
 ranking images are shared with the full app (`src/BoardView.tsx`, `src/exportImages.ts`, `shared/`).
 
 Develop with `npm run lite:dev`; build with `npm run lite:build`.
+
+## Tests
+
+`npm test` runs the unit tests. `npm run lite:e2e` builds the app and drives it in Chrome at phone size against a
+stand-in Gemini (`test/e2e/mock-gemini.mjs`) and the real wikis: making lists, pictures, ranking, fixing, sharing,
+Google's errors and limits. Set `CHROME` if Chrome isn't at `/usr/bin/google-chrome`. Screenshots go to `test/e2e/shots/`.

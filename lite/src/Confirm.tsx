@@ -37,6 +37,12 @@ export function Confirm({ list }: { list: LiteList }) {
         </div>
       )}
 
+      {!!p.tiers?.length && (
+        <p className="small">
+          <strong>Tiers:</strong> {p.tiers.join(' · ')}
+        </p>
+      )}
+
       {p.questions.map((question) => (
         <div className="stack tight" key={question.id}>
           <strong>{question.question}</strong>

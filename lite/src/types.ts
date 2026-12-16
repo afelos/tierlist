@@ -34,6 +34,10 @@ export type Plan = {
   groups: PlanGroup[]
   questions: { id: string; question: string; options: string[]; recommended: string }[]
   estimated_items: number
+  /** What the items are ("video game", "film"), to find their Wikipedia articles by name. */
+  item_kind?: string
+  /** Tier rows the person asked for in the request, if not the usual ones. */
+  tiers?: string[]
 }
 
 export type Confirmation = { included: string[]; answers: Record<string, string>; note: string }

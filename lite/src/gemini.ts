@@ -41,31 +41,108 @@ export type Ask = {
   onWait?: (message: string) => void
   /** Told about every request made, for the list's statistics. */
   onUsage?: (tokens: number) => void
+  /** The answer so far, as it arrives. */
+  onText?: (text: string) => void
 }
 
 export type Answer<T> = { value: T; truncated: boolean; model: string; read: string[] }
 
-const ANSWER_TIMEOUT = 5 * 60_000
+/**
+ * Answers arrive as a stream, so progress shows and a stuck request is told apart from a long answer: the app gives up
+ * only when Google sends nothing for a while. Reading web pages and thinking happen before the first part arrives.
+ */
+const FIRST_PART = 150_000
+const BETWEEN_PARTS = 90_000
+const WHOLE_ANSWER = 12 * 60_000
+// Tests shorten the waits for silence. A link can't change them.
+const quiet = (normal: number) => Number(localStorage.getItem('test:quiet-ms')) || normal
 
-async function call(model: string, body: object, signal?: AbortSignal) {
-  let response: Response
-  try {
-    response = await fetch(`${base()}/v1beta/models/${model}:generateContent`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-goog-api-key': settings.key },
-      body: JSON.stringify(body),
-      // Without a limit, a stalled connection would leave the app "working" forever.
-      signal: within(ANSWER_TIMEOUT, signal),
-    })
-  } catch (error) {
+/** Google sent nothing for too long. */
+class Stalled extends Error {
+  constructor() {
+    super('stalled')
+  }
+}
+
+type Reply = { status: number; data: any }
+
+async function call(model: string, body: object, signal?: AbortSignal, onText?: (text: string) => void): Promise<Reply> {
+  const silence = new AbortController()
+  let timer = setTimeout(() => silence.abort(new Stalled()), quiet(FIRST_PART))
+  const heard = () => {
+    clearTimeout(timer)
+    timer = setTimeout(() => silence.abort(new Stalled()), quiet(BETWEEN_PARTS))
+  }
+  const failed = (error: unknown): never => {
     if (signal?.aborted) throw error
-    if ((error as Error).name === 'TimeoutError') {
-      throw new AIError('network', 'The AI took more than 5 minutes to answer, so the app stopped waiting. Try again.')
-    }
+    if (silence.signal.aborted || (error as Error)?.name === 'TimeoutError') throw new Stalled()
     throw new AIError('network', "Couldn't reach the AI. Check the internet connection.")
   }
-  const data = await response.json().catch(() => ({}))
-  return { status: response.status, data }
+  try {
+    let response: Response
+    try {
+      response = await fetch(`${base()}/v1beta/models/${model}:streamGenerateContent?alt=sse`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-goog-api-key': settings.key },
+        body: JSON.stringify(body),
+        signal: within(WHOLE_ANSWER, signal, silence.signal),
+      })
+    } catch (error) {
+      return failed(error)
+    }
+    if (!response.ok || !response.body) {
+      const data = await response.json().catch(() => ({}))
+      return { status: response.status, data }
+    }
+    // Server-sent events: each "data:" line is part of the answer. They're merged into one answer.
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
+    let buffer = ''
+    let text = ''
+    const merged: any = { candidates: [{ content: { parts: [] } }] }
+    const take = (chunk: any) => {
+      if (chunk.error) {
+        merged.error = chunk.error
+        return
+      }
+      const candidate = chunk.candidates?.[0]
+      for (const part of candidate?.content?.parts ?? []) {
+        if (!part.thought && typeof part.text === 'string') text += part.text
+      }
+      if (candidate?.finishReason) merged.candidates[0].finishReason = candidate.finishReason
+      if (candidate?.urlContextMetadata) merged.candidates[0].urlContextMetadata = candidate.urlContextMetadata
+      if (chunk.usageMetadata) merged.usageMetadata = chunk.usageMetadata
+      if (chunk.promptFeedback) merged.promptFeedback = chunk.promptFeedback
+    }
+    for (;;) {
+      let next: ReadableStreamReadResult<string>
+      try {
+        next = await reader.read()
+      } catch (error) {
+        return failed(error)
+      }
+      if (next.done) break
+      heard()
+      buffer += next.value
+      const events = buffer.split(/\r?\n\r?\n/)
+      buffer = events.pop() ?? ''
+      for (const event of events) {
+        const json = event.split(/\r?\n/).filter((l) => l.startsWith('data:')).map((l) => l.slice(5).trim()).join('')
+        if (!json) continue
+        try {
+          take(JSON.parse(json))
+        } catch {
+          // a malformed event; the answer is checked as a whole
+        }
+      }
+      onText?.(text)
+    }
+    if (merged.error) return { status: Number(merged.error.code) || 500, data: { error: merged.error } }
+    merged.candidates[0].content.parts.push({ text })
+    if (!text && !merged.candidates[0].finishReason && !merged.promptFeedback) merged.candidates = []
+    return { status: 200, data: merged }
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 type Failure = { status: number; message: string; daily: boolean; retryAfter: number; limit?: number }
@@ -216,6 +293,7 @@ async function askModel<T>(model: string, request: Ask): Promise<Answer<T>> {
   let schema = !!request.schema && !quirks.noSchema && !(tools && quirks.noSchemaWithTools)
   let maxTokens = Math.min(request.maxTokens ?? 32768, quirks.maxTokens ?? Infinity)
   let busy = 0
+  let stalls = 0
   for (let attempt = 0; attempt < 8; attempt++) {
     const instructions = schema || !request.schema
       ? request.system
@@ -231,7 +309,18 @@ async function askModel<T>(model: string, request: Ask): Promise<Answer<T>> {
       },
     }
     await pace(model, request.signal, request.onWait)
-    const { status, data } = await call(model, body, request.signal)
+    let reply: Reply
+    try {
+      reply = await call(model, body, request.signal, request.onText)
+    } catch (error) {
+      if (!(error instanceof Stalled)) throw error
+      // Most often Google's page reader is stuck on a site; without reading pages the AI uses what it knows.
+      if (++stalls > 1 || !tools) throw new Skip(false, 'no answer for minutes')
+      tools = false
+      request.onWait?.("Google's AI went quiet. Trying again without reading web pages")
+      continue
+    }
+    const { status, data } = reply
     const tokens = Number(data?.usageMetadata?.totalTokenCount) || 0
     // Refused requests don't count against Google's limits, so only answered ones are counted.
     if (status === 200) {

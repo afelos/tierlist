@@ -114,6 +114,8 @@ export function plan(id: string, note?: string) {
           recommended: String(q.recommended ?? q.options?.[0] ?? ''),
         })).filter((q) => q.options.length > 1),
         estimated_items: Math.min(MAX_ITEMS, Math.max(1, Number(value.estimated_items) || 20)),
+        item_kind: String(value.item_kind ?? '').trim().slice(0, 40) || undefined,
+        tiers: (Array.isArray(value.tiers) ? value.tiers : []).map((t) => String(t).trim().slice(0, 24)).filter(Boolean).slice(0, 12),
       }
       if (!planned.groups.length) {
         planned.groups.push({ id: 'g1', label: planned.title.slice(0, 28), included: true, note: '', sources: [] })
@@ -129,7 +131,9 @@ export function plan(id: string, note?: string) {
 export async function confirm(id: string, confirmation: Confirmation) {
   const list = await load(id)
   const groups = list.plan!.groups.filter((g) => confirmation.included.includes(g.id)).map((g) => g.label)
-  await saveList({ ...list, confirmation, groups, status: 'building', done: [], items: [], nextItem: 1, error: undefined })
+  // Tiers asked for in the request ("a row for games I haven't played").
+  const tiers = list.plan!.tiers?.length ? tiersFrom(list.plan!.tiers, DEFAULT_TIERS) : list.tiers
+  await saveList({ ...list, confirmation, groups, tiers, status: 'building', done: [], items: [], nextItem: 1, error: undefined })
   void build(id)
 }
 
@@ -169,6 +173,7 @@ export const picturesFrom = (list: LiteList): Sources => ({
   pages: sourcesOf(list),
   fanWiki: list.plan?.fan_wiki,
   moreWikis: list.plan?.more_wikis,
+  kind: list.plan?.item_kind,
   pokemon: aboutPokemon([list.prompt, list.title, list.plan?.fan_wiki, ...sourcesOf(list)].join(' ')),
 })
 
@@ -244,6 +249,7 @@ export function build(id: string) {
             signal,
             onWait: (m) => report(job, m),
             onUsage,
+            onText: progressOf(job, names.length),
           })
           const found = value.items ?? []
           addItems(list, found, list.groups)
@@ -286,6 +292,17 @@ export function build(id: string) {
       await saveList({ ...(await load(id)), stats: list.stats, status: 'error', error: message(error) })
     }
   })
+}
+
+/** Shows how many items the AI has written so far, from its answer as it arrives. */
+function progressOf(job: Job, before: number) {
+  let shown = -1
+  return (text: string) => {
+    const count = before + (text.match(/"name"\s*:/g) ?? []).length
+    if (count === shown) return
+    shown = count
+    report(job, count ? `Writing the list: ${count} items so far` : 'The AI is answering')
+  }
 }
 
 async function pool<T>(list: T[], size: number, work: (item: T) => Promise<void>) {
@@ -384,7 +401,7 @@ function tiersFrom(labels: string[], old: Tier[]): Tier[] {
 
 type FixAnswer = {
   reply: string; remove: string[]; rename: { id: string; name: string }[]; add: Found[]
-  new_picture: ({ id: string; article?: string } | string)[]; title: string; tiers: string[]; slide_size: number
+  new_picture: ({ id: string; article?: string; wiki?: string } | string)[]; title: string; tiers: string[]; slide_size: number
 }
 
 export function fix(id: string, request: string) {
@@ -435,15 +452,17 @@ export function fix(id: string, request: string) {
       }
 
       // Wrong pictures: searched for again, from the page the AI suggests if it gave one.
-      const asked = new Map((value.new_picture ?? []).map((p) => (typeof p === 'string' ? [p, ''] : [p.id, String(p.article ?? '').trim()])))
+      const asked = new Map((value.new_picture ?? []).map((p) =>
+        typeof p === 'string' ? [p, { article: '', wiki: '' }] : [p.id, { article: String(p.article ?? '').trim(), wiki: String(p.wiki ?? '').trim() }]))
       const repicture = list.items.filter((i) => asked.has(i.id))
       const fanWiki = list.plan?.fan_wiki
       for (const item of repicture) {
         if (item.src) item.rejected.push(item.src)
         item.src = undefined
         item.pic = undefined
-        const article = asked.get(item.id)
+        const { article, wiki } = asked.get(item.id)!
         if (article && fanWiki) item.page = articleUrl(fanWiki, article)
+        if (wiki) item.wiki = wiki
       }
       const needPictures = [...added, ...repicture]
       list = await saveList(list)

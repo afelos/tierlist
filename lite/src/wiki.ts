@@ -7,10 +7,45 @@ const NO_API = new Set(['www.mariowiki.com', 'mariowiki.com'])
 
 const TIMEOUT = 20_000
 
+/** Wikimedia sites share one limit for browsers: 200 API requests a minute, at most 3 at a time. */
+const WIKIMEDIA = /(^|\.)(wikipedia|wikimedia|wikidata)\.org$/
+const SPACING = 400
+let nextSlot = 0
+
+/** Waits for the next free slot, so Wikimedia requests start at most about 150 a minute. */
+async function paced(url: string, signal?: AbortSignal) {
+  if (!WIKIMEDIA.test(new URL(url).hostname)) return
+  const now = Date.now()
+  const at = Math.max(now, nextSlot)
+  nextSlot = at + SPACING
+  if (at > now) await sleep(at - now, signal)
+}
+
+const sleep = (ms: number, signal?: AbortSignal) =>
+  new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(resolve, ms)
+    signal?.addEventListener('abort', () => {
+      clearTimeout(timer)
+      reject(signal.reason)
+    }, { once: true })
+  })
+
+/**
+ * Reads a wiki API. "Too many requests" and "overloaded" answers are waited out as the site asks (Retry-After),
+ * or 5, 10 and 20 seconds, instead of being taken as "nothing here".
+ */
 async function getJson(url: string, signal?: AbortSignal): Promise<any> {
-  const response = await fetch(url, { signal: anySignal(signal), referrerPolicy: 'no-referrer' })
-  if (!response.ok) throw new Error(`${response.status}`)
-  return response.json()
+  for (let attempt = 0; ; attempt++) {
+    await paced(url, signal)
+    const response = await fetch(url, { signal: anySignal(signal), referrerPolicy: 'no-referrer' })
+    if ((response.status === 429 || response.status === 503) && attempt < 3) {
+      const after = Number(response.headers.get('retry-after'))
+      await sleep((after > 0 && after <= 60 ? after : 5 * 2 ** attempt) * 1000, signal)
+      continue
+    }
+    if (!response.ok) throw new Error(`${response.status}`)
+    return response.json()
+  }
 }
 
 async function getText(url: string, signal?: AbortSignal) {
@@ -167,6 +202,66 @@ export async function searchWikipedia(text: string, signal?: AbortSignal): Promi
   }
 }
 
+/** Files at the top of articles that are page furniture, not a picture of the subject. */
+const FURNITURE = /protection|shackle|symbol|cscr|featured|good.?article|ambox|question.?book|wiki.?letter|commons-logo|wikidata|edit-clear|padlock|sound-icon|speaker|loudspeaker|flag.of|increase|decrease|steady|star.?full|star.?empty|portal|nuvola|crystal.?clear|disambig|pog\.svg|folder|text-x|ooui|wiktionary|wikiquote|wikisource|wikibooks|blank/i
+
+/**
+ * The first picture at the top of each article, for articles Wikipedia gives no main picture: usually because it's
+ * a wide logo, as on many video game articles. One request per article.
+ */
+export async function leadImages(api: string, pages: string[], signal?: AbortSignal) {
+  const files = new Map<string, string>()
+  const todo = [...new Set(pages)].slice(0, 100)
+  let next = 0
+  await Promise.all(Array.from({ length: Math.min(3, todo.length) }, async () => {
+    while (next < todo.length) {
+      const page = todo[next++]!
+      try {
+        const data = await getJson(`${api}?${query({ action: 'parse', page, prop: 'images', section: '0', redirects: '1' })}`, signal)
+        const file = (data.parse?.images ?? []).map(String).find((f: string) => !FURNITURE.test(f) && /\.(png|jpe?g|svg|webp|gif)$/i.test(f))
+        if (file) files.set(page, `File:${file.replace(/_/g, ' ')}`)
+      } catch {
+        if (signal?.aborted) throw signal.reason
+      }
+    }
+  }))
+  const urls = await fileUrls(api, [...new Set(files.values())], signal)
+  const found = new Map<string, string>()
+  for (const [page, file] of files) {
+    const src = urls.get(file)
+    if (src) found.set(page, src)
+  }
+  return found
+}
+
+/**
+ * Wikipedia articles by item name, searched with what kind of thing the items are ("Celeste video game"
+ * finds "Celeste (video game)"). An article only counts if its title is the item's name, apart from brackets.
+ * Returns the article and its main picture, if it has one.
+ */
+export async function searchArticles(api: string, names: string[], kind = '', signal?: AbortSignal) {
+  const found = new Map<string, { page: string; src?: string; file?: string }>()
+  const todo = names.slice(0, 150)
+  let next = 0
+  await Promise.all(Array.from({ length: Math.min(3, todo.length) }, async () => {
+    while (next < todo.length) {
+      const name = todo[next++]!
+      try {
+        const data = await getJson(`${api}?${query({
+          action: 'query', generator: 'search', gsrsearch: `${withoutBrackets(name).trim()} ${kind}`.trim(), gsrlimit: '8',
+          prop: 'pageimages|pageprops', ppprop: 'disambiguation', piprop: 'thumbnail|name', pithumbsize: '320', pilicense: 'any',
+        })}`, signal)
+        const pages = (data.query?.pages ?? []).sort((a: any, b: any) => (a.index ?? 0) - (b.index ?? 0))
+        const page = pages.find((p: any) => p.pageprops?.disambiguation === undefined && !/^List of/i.test(p.title) && sameName(p.title, name))
+        if (page) found.set(name, { page: page.title, src: page.thumbnail?.source && absolute(page.thumbnail.source, api), file: page.pageimage })
+      } catch {
+        if (signal?.aborted) throw signal.reason
+      }
+    }
+  }))
+  return found
+}
+
 /** A page's main picture, with the page it's on (after redirects) and its file name. */
 export type PageImage = {
   src: string
@@ -180,7 +275,7 @@ export type PageImage = {
  * The main picture of each page, by the title asked for. Redirects to a section, lists and
  * disambiguation pages don't count, since their picture isn't of the thing itself.
  */
-export async function pageImages(api: string, titles: string[], signal?: AbortSignal) {
+export async function pageImages(api: string, titles: string[], signal?: AbortSignal, withoutPicture?: Map<string, string>) {
   const found = new Map<string, PageImage>()
   const unique = [...new Set(titles.filter(Boolean))]
   for (let i = 0; i < unique.length; i += 50) {
@@ -207,6 +302,7 @@ export async function pageImages(api: string, titles: string[], signal?: AbortSi
       if (!page || page.missing || page.pageprops?.disambiguation !== undefined || /^List of/i.test(page.title)) continue
       const src = page.thumbnail?.source && absolute(page.thumbnail.source, api)
       if (src) found.set(title, { src, page: page.title, file: page.pageimage })
+      else withoutPicture?.set(title, page.title)
     }
   }
   return found
@@ -227,7 +323,7 @@ export function words(text: string) {
 /** The same word, allowing for endings: "Alolan" is "Alola", "Galarian" is "Galar". */
 const like = (a: string, b: string) => a === b || (Math.min(a.length, b.length) >= 4 && (a.startsWith(b) || b.startsWith(a)))
 
-const withoutBrackets = (text: string) => text.replace(/\s*\(.*?\)\s*/g, ' ')
+export const withoutBrackets = (text: string) => text.replace(/\s*\(.*?\)\s*/g, ' ')
 
 /**
  * When an item's name is a page's subject plus more words ("Mega Charizard X" on the page "Charizard"),

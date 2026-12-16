@@ -17,6 +17,8 @@ export const planSchema = obj({
   groups: list(obj({ label: str, included: { type: 'BOOLEAN' }, note: str, sources: list(str) })),
   questions: list(obj({ question: str, options: list(str), recommended: str })),
   estimated_items: { type: 'INTEGER' },
+  item_kind: str,
+  tiers: list(str),
 })
 
 export const planSystem = () => `You interpret requests for a tier list app that one person uses for fun. Today is ${today()}.
@@ -30,6 +32,8 @@ The person types what they want to rank. Work out what they mean so they can con
 - sources: for each group, 1 to 3 URLs of web pages that list that group's items, ideally with a picture of each: the topic's main fan wiki (Fandom, Mario Wiki, Bulbapedia, and so on) or a Wikipedia list or article. Only URLs you are confident exist; the Wikipedia pages you are given do exist. Use full https URLs.
 - questions: at most three, only where the answer really changes the list (for example whether bosses count as enemies). Give 2 to 4 short options and make recommended exactly one of them. For a clear request return none.
 - estimated_items: a realistic count for what is included by default. The limit is ${MAX_ITEMS}.
+- item_kind: what each item is, in one to three words, the way Wikipedia tells same-named articles apart (for example "video game", "film", "album", "character"), or "" if the items are of mixed kinds.
+- tiers: the tier rows from top to bottom, only if the person asks for different or extra rows (for example a row for games they haven't played: "S", "A", "B", "C", "D", "F", "Haven't played"). Keep the usual S to F rows unless they ask otherwise. Otherwise an empty list.
 - Reply in the language the person wrote in.`
 
 export const itemsSchema = obj({
@@ -90,7 +94,7 @@ export const fixSchema = obj({
   remove: list(str),
   rename: list(obj({ id: str, name: str })),
   add: list(obj({ name: str, group: str, article: str, wiki: str })),
-  new_picture: list(obj({ id: str, article: str })),
+  new_picture: list(obj({ id: str, article: str, wiki: str })),
   title: str,
   tiers: list(str),
   slide_size: { type: 'INTEGER' },
@@ -101,7 +105,7 @@ Your answer is applied the moment you give it, and that is all that happens: you
 
 - remove: ids of items to take out. rename: new names for ids.
 - add: new items, with group set to an existing group label (or a new one if they ask for one), article set to the exact title of its own article on the topic's fan wiki and wiki to the exact title of its own English Wikipedia article. Use "" when you don't know one.
-- new_picture: items whose picture is wrong. The app searches the wikis again for them, skipping pictures already rejected. Set article to the exact title of the fan wiki page most likely to show the right picture, or "". For a form or version (such as "Mega Charizard X" or "Alolan Raichu") that is usually the page of the thing it's a form of. Each item's current picture file is shown, which hints at what it shows.
+- new_picture: items whose picture is wrong. The app searches the wikis again for them, skipping pictures already rejected. Set article to the exact title of the fan wiki page most likely to show the right picture, and wiki to the exact title of the item's own English Wikipedia article (such as "Celeste (video game)"), or "" for either. For a form or version (such as "Mega Charizard X" or "Alolan Raichu") that is usually the page of the thing it's a form of. Each item's current picture file is shown, which hints at what it shows.
 - title: a new title only if they ask, otherwise "".
 - tiers: the full list of tier labels only if they ask to change the tiers, otherwise an empty list.
 - slide_size: items per slide only if they ask, otherwise 0.

@@ -3,7 +3,8 @@ import { within } from './signals.ts'
 import { getLists, getPic, putPic } from './store.ts'
 import type { LiteItem, LiteList } from './types.ts'
 import {
-  apiFor, articleUrl, formPictures, formWords, normalize, pageEntries, pageImages, pathKey, previewImage, searchPictures, target, titleOf,
+  apiFor, articleUrl, formPictures, formWords, leadImages, normalize, pageEntries, pageImages, pathKey, previewImage, searchArticles, searchPictures,
+  target, titleOf, withoutBrackets,
   WIKIPEDIA, type Entry, type PageImage,
 } from './wiki.ts'
 
@@ -28,6 +29,8 @@ export type Sources = {
   moreWikis?: string[]
   /** The list is about Pokémon: official artwork comes first. */
   pokemon?: boolean
+  /** What the items are, as Wikipedia would say ("video game", "film"), to search Wikipedia by name. */
+  kind?: string
 }
 
 /**
@@ -119,11 +122,17 @@ export async function findPictures(items: LiteItem[], where: Sources, signal: Ab
     for (const item of todo) take(item, api, found.get(item.name))
   }
 
-  // 4. The item's own Wikipedia article.
+  // 4. The item's own Wikipedia article. Articles that exist without a main picture are noted for step 7.
+  const bare = new Map<string, string>()
   const withWiki = items.filter((i) => i.wiki)
   if (withWiki.length) {
-    const found = await pageImages(WIKIPEDIA, withWiki.map((i) => i.wiki!), signal)
-    for (const item of withWiki) take(item, WIKIPEDIA, found.get(item.wiki!))
+    const noPicture = new Map<string, string>()
+    const found = await pageImages(WIKIPEDIA, withWiki.map((i) => i.wiki!), signal, noPicture)
+    for (const item of withWiki) {
+      take(item, WIKIPEDIA, found.get(item.wiki!))
+      const page = noPicture.get(item.wiki!)
+      if (page && !formWords(item.name, page)) bare.set(item.id, page)
+    }
   }
   await settleForms()
 
@@ -137,10 +146,45 @@ export async function findPictures(items: LiteItem[], where: Sources, signal: Ab
   if (pagesToRead.length) progress(`Reading ${pagesToRead.length} item pages`)
   await pool(pagesToRead.slice(0, 300), 4, async ({ item, url }) => add(item, await previewImage(url, signal)))
 
-  // 6. A picture address the AI gave. It's checked when downloaded, since a made-up address won't load.
+  // 6. Wikipedia searched by name, for items the AI gave no article for, or the wrong one ("Celeste" is a
+  //    disambiguation page; "Celeste video game" finds "Celeste (video game)").
+  // First "Name (kind)" for up to 50 items a request, which is how Wikipedia titles most same-named articles.
+  const byKind = where.kind ? missing().filter((i) => !bare.has(i.id)) : []
+  if (byKind.length) {
+    const titles = byKind.map((i) => `${withoutBrackets(i.name).trim()} (${where.kind})`)
+    const noPicture = new Map<string, string>()
+    const found = await pageImages(WIKIPEDIA, titles, signal, noPicture)
+    byKind.forEach((item, n) => {
+      take(item, WIKIPEDIA, found.get(titles[n]!))
+      const page = noPicture.get(titles[n]!)
+      if (page && !formWords(item.name, page)) bare.set(item.id, page)
+    })
+  }
+  const unsearched = missing().filter((i) => !bare.has(i.id))
+  if (unsearched.length) {
+    progress(`Searching Wikipedia for ${unsearched.length} pictures`)
+    const found = await searchArticles(WIKIPEDIA, unsearched.map((i) => i.name), where.kind, signal)
+    for (const item of unsearched) {
+      const hit = found.get(item.name)
+      if (!hit) continue
+      if (hit.src) take(item, WIKIPEDIA, { src: hit.src, page: hit.page, file: hit.file })
+      else if (!formWords(item.name, hit.page)) bare.set(item.id, hit.page)
+    }
+    await settleForms()
+  }
+
+  // 7. Articles Wikipedia gives no main picture, usually because it's a wide logo: the first picture at the top.
+  const leads = missing().filter((i) => bare.has(i.id))
+  if (leads.length) {
+    progress(`Reading ${leads.length} Wikipedia articles for a picture`)
+    const found = await leadImages(WIKIPEDIA, leads.map((i) => bare.get(i.id)!), signal)
+    for (const item of leads) add(item, found.get(bare.get(item.id)!))
+  }
+
+  // 8. A picture address the AI gave. It's checked when downloaded, since a made-up address won't load.
   for (const item of items) add(item, item.hint)
 
-  // 7. Last resort for a form: its subject's picture, which is better than none.
+  // 9. Last resort for a form: its subject's picture, which is better than none.
   for (const item of items) for (const src of fallback.get(item.id) ?? []) add(item, src)
 
   for (const item of items) {
