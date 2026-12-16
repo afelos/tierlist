@@ -3,6 +3,7 @@ import { test } from 'node:test'
 import { parseJson } from '../lite/src/gemini.ts'
 import { readFile } from '../lite/src/share.ts'
 import { aboutPokemon, match, tokens } from '../lite/src/pokemon.ts'
+import { buildSystem, scopeText } from '../lite/src/prompts.ts'
 import { fileName, formFile, formWords, normalize, pathKey, smaller, target } from '../lite/src/wiki.ts'
 
 test('parses fenced JSON and rescues answers cut off part way through a list', () => {
@@ -124,4 +125,22 @@ test('matches Pokémon names and forms to PokeAPI entries', () => {
   assert.equal(id('Ash Ketchum'), undefined)
   assert.ok(aboutPokemon('starter Pokemon and their forms https://bulbapedia.bulbagarden.net'))
   assert.ok(!aboutPokemon('Every Pixar movie'))
+})
+
+test('tells the AI which choices the person made, and which wins when they disagree', () => {
+  const list = {
+    prompt: '50 Dominican foods', title: 'Dominican foods',
+    plan: {
+      title: 'Dominican foods', understanding: '50 dishes', estimated_items: 50,
+      groups: [{ id: 'g1', label: 'Dishes', included: true, note: '', sources: [] }, { id: 'g2', label: 'Beverages', included: false, note: '', sources: [] }],
+      questions: [{ id: 'q1', question: 'Include drinks?', options: ['No', 'Yes'], recommended: 'No' }],
+    },
+    confirmation: { included: ['g1', 'g2'], answers: { q1: 'No' }, note: '' },
+  } as any
+  const scope = JSON.parse(scopeText(list))
+  assert.deepEqual(scope.included_groups, [{ group: 'Dishes', by: 'suggested' }, { group: 'Beverages', by: 'person' }])
+  assert.deepEqual(scope.answers, [{ question: 'Include drinks?', answer: 'No', by: 'suggested' }])
+  list.confirmation.answers.q1 = 'Yes'
+  assert.equal(JSON.parse(scopeText(list)).answers[0].by, 'person')
+  assert.match(buildSystem(), /note wins, then what the person chose themselves/)
 })
