@@ -165,3 +165,9 @@ test('tier styles: extra rows asked for survive, and restyling keeps what is ran
   assert.equal(stylesFor(plan)[0]!.name, 'Hollow Knight')
   assert.equal(stylesFor(undefined)[0]!.id, 'classic')
 })
+
+test('catalog names: numbered repeats, code names and link noise are dropped', async () => {
+  const { cleanNames } = await import('../lite/src/wiki.ts')
+  assert.deepEqual(cleanNames(['Goomba', 'Bowser (1)', 'Bowser (2)', 'BTL_ZAKO_LV1', 'goomba', 'Category:Enemies', 'edit', 'Spiked Goomba']),
+    ['Goomba', 'Bowser', 'Enemies', 'Spiked Goomba'])
+})

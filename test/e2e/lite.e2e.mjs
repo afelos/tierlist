@@ -300,6 +300,27 @@ try {
   check('no picture is used for two dishes', new Set(srcs).size === srcs.length)
   check('no namesakes: Chenchén is not an athlete, Jalao not a palace', !/Guan_Chenchen|Khana/.test(srcs.join(' ')))
 
+  // Paper Mario enemies: the app reads Mario Wiki's bestiary itself and hands the AI every name on it as a checklist.
+  // "A lot is missing" makes the fix go through the groups again, even after the AI gets lost reading pages.
+  const t7 = Date.now()
+  await makeList('Every enemy in Paper Mario')
+  await clickText('Looks right')
+  await page.waitForSelector('.board', { timeout: 400000 })
+  const firstBuild = (await since(t7)).find((c) => c.kind === 'build')
+  check('the source catalog is read by the app and sent as a checklist', firstBuild?.checklist > 100, `${firstBuild?.checklist} names`)
+  const firstCount = Object.keys(await listItems()).length
+  await control({ tooManyToolCalls: 1 })
+  const t8 = Date.now()
+  await clickText('Fix it')
+  await askFix('This is missing a lot of enemies. Maybe look at existing databases for catalogs')
+  await fixDone()
+  const fixCalls = await since(t8)
+  check('a fix stuck reading pages is asked again without them', fixCalls.filter((c) => c.kind === 'fix').map((c) => c.tools).join() === 'true,false')
+  check('"a lot is missing" lists the groups again', fixCalls.some((c) => c.kind === 'build'))
+  const secondCount = Object.keys(await listItems()).length
+  check('missing items were added', secondCount > firstCount && /missing items? added/.test(await lastChange()), `${firstCount} → ${secondCount}: ${await lastChange()}`)
+  await page.keyboard.press('Escape')
+
   // Daily limit on the best model: the next one takes over. A refused option is remembered.
   await control({ exhausted: ['gemini-4-hydrogen'], perMinuteOnce: true, rejectSchemaWithTools: true })
   const t1 = Date.now()

@@ -58,6 +58,12 @@ Cloudflare Pages, a repo's `docs/` folder…).
 - Answers are streamed, so the screen shows the list being written ("Writing the list: 42 items so far"). The app only
   gives up on a request when Google sends nothing for 2½ minutes before the answer starts, or 90 seconds during it.
   Then it tries again without reading web pages (Google's page reader can get stuck on a site), then on the next model.
+- The app reads each group's source pages itself (a bestiary, a "List of" page, a category) and gives the AI every name
+  linked in their tables and lists as a checklist. Google's page reader takes in only part of a big page (Mario Wiki's
+  bestiaries are about 1 MB each), so on its own the AI misses a lot of a large catalog.
+- Telling "Fix it" that a lot is missing makes the app go through every group again against those pages and add what
+  the list lacks. If the AI gets lost reading pages (TOO_MANY_TOOL_CALLS), it's asked again without page reading.
+- A list holds at most 400 items; the summary says so when a list reaches that.
 - Extra tier rows asked for in the request ("a row for games I haven't played") are set up from the start.
 - Tier names come in styles, picked on the confirm screen or later under "Tiers": Classic S to F, Glitz Pit,
   Cradle, Hades boons, Fantasy Life, Stormlight (`tierStyles.ts`), plus one the AI themes on the topic when it plans

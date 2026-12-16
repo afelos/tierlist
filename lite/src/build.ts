@@ -9,7 +9,7 @@ import {
 import { getList, newId, saveList } from './store.ts'
 import type { Confirmation, LiteItem, LiteList, Plan } from './types.ts'
 import { PALETTE } from './tierStyles.ts'
-import { articleUrl, normalize, searchWikipedia, topicWords } from './wiki.ts'
+import { articleUrl, cleanNames, normalize, pageNames, searchWikipedia, topicWords } from './wiki.ts'
 
 // Work runs in the open app. Leaving a list doesn't stop it; closing the app does, and it continues on reopening.
 export type Job = { step: string; log: string[]; controller: AbortController }
@@ -248,32 +248,11 @@ export function build(id: string) {
       list.stats!.seconds += Math.round((Date.now() - started) / 1000)
     }
     try {
-      // Very big lists come in parts, two at a time.
       const todo = chunks(list).filter((c) => !list.done.includes(c.key))
-      report(job, `Listing ${todo.map((c) => c.labels.join(', ')).join(', ')}`)
-      await pool(todo, 2, async (chunk) => {
-        const names: string[] = []
-        // A long answer can be cut off; then ask for the rest, at most twice.
-        for (let round = 0; round < 3; round++) {
-          const { value, truncated } = await ask<{ items: Found[]; note: string }>({
-            system: buildSystem(),
-            parts: [{ text: buildPrompt(list, chunk.labels, chunk.sources, names) }],
-            schema: itemsSchema,
-            readUrls: chunk.sources.length > 0,
-            signal,
-            onWait: (m) => report(job, m),
-            onUsage,
-            onText: progressOf(job, names.length),
-          })
-          const found = value.items ?? []
-          addItems(list, found, list.groups)
-          names.push(...found.map((f) => f.name))
-          if (typeof value.note === 'string' && value.note) notes.push(value.note)
-          if (!truncated || !found.length || list.items.length >= MAX_ITEMS) break
-        }
-        list.done.push(chunk.key)
-        list = await saveList(list)
-        report(job, job.step, `${chunk.labels.join(', ')}: ${new Set(names).size} items`)
+      list = await listItems(list, todo, job, onUsage, notes, async (l, chunk, count) => {
+        l.done.push(chunk.key)
+        report(job, job.step, `${chunk.labels.join(', ')}: ${count} items`)
+        return saveList(l)
       })
       if (!list.items.length) throw new AIError('other', "The AI didn't find anything for this. Try wording it differently.")
       // Same-name items from several groups come back in any order; keep the groups' order.
@@ -299,13 +278,64 @@ export function build(id: string) {
       elapsed()
       const note = shortNote(notes)
       const missing = list.items.filter((i) => !i.src && !i.pic).length
-      const summary = `${list.items.length} items${missing ? `, ${missing} without a picture` : ''}.${note ? ` ${note}` : ''}`
+      const full = list.items.length >= MAX_ITEMS ? ` That's the most a list can hold (${MAX_ITEMS}), so some may be left out.` : ''
+      const summary = `${list.items.length} items${missing ? `, ${missing} without a picture` : ''}.${full}${note ? ` ${note}` : ''}`
       await saveList({ ...list, status: 'ready', note: summary, messages: [...list.messages, { role: 'ai', text: summary, at: Date.now() }] })
     } catch (error) {
       elapsed()
       await saveList({ ...(await load(id)), stats: list.stats, status: 'error', error: message(error) })
     }
   })
+}
+
+type Chunk = ReturnType<typeof chunks>[number]
+
+/** Names on each source page, read by the app itself, since the AI's page reader takes in only part of a big page. */
+async function checklistOf(sources: string[], job: Job) {
+  if (!sources.length) return []
+  report(job, `Reading ${sources.length === 1 ? 'the source page' : `${sources.length} source pages`}`)
+  const lists = await Promise.all(sources.map((url) => pageNames(url, job.controller.signal).catch(() => [] as string[])))
+  const names = cleanNames(lists.flat()).slice(0, 2500)
+  if (names.length) report(job, job.step, `${names.length} names on the source pages`)
+  return names
+}
+
+/**
+ * Has the AI list the items of some groups, two parts at a time, with the names on their source pages as a checklist.
+ * Without `missing`, it makes the list; with it, it looks for what a finished list lacks.
+ */
+async function listItems(
+  list: LiteList, todo: Chunk[], job: Job, onUsage: (tokens: number) => void, notes: string[],
+  done: (list: LiteList, chunk: Chunk, count: number) => Promise<LiteList>, missing?: { request: string },
+) {
+  const signal = job.controller.signal
+  report(job, `Listing ${todo.map((c) => c.labels.join(', ')).join(', ')}`)
+  await pool(todo, 2, async (chunk) => {
+    const checklist = await checklistOf(chunk.sources, job)
+    const names: string[] = missing ? list.items.map((i) => i.name) : []
+    const before = names.length
+    // A long answer can be cut off; then ask for the rest, at most twice.
+    for (let round = 0; round < 3; round++) {
+      const why = missing && round === 0 ? 'missing' : 'cut off'
+      const { value, truncated } = await ask<{ items: Found[]; note: string }>({
+        system: buildSystem(),
+        parts: [{ text: buildPrompt(list, chunk.labels, chunk.sources, { already: names, why, request: missing?.request }, checklist) }],
+        schema: itemsSchema,
+        readUrls: chunk.sources.length > 0,
+        signal,
+        onWait: (m) => report(job, m),
+        onUsage,
+        onText: progressOf(job, names.length - before),
+      })
+      const found = value.items ?? []
+      addItems(list, found, list.groups)
+      names.push(...found.map((f) => f.name))
+      if (typeof value.note === 'string' && value.note) notes.push(value.note)
+      if (!truncated || !found.length || list.items.length >= MAX_ITEMS) break
+    }
+    list = await done(list, chunk, new Set(names.slice(before)).size)
+  })
+  return list
 }
 
 /** Shows how many items the AI has written so far, from its answer as it arrives. */
@@ -414,6 +444,7 @@ function tiersFrom(labels: string[], old: Tier[]): Tier[] {
 type FixAnswer = {
   reply: string; remove: string[]; rename: { id: string; name: string }[]; add: Found[]
   new_picture: ({ id: string; article?: string; wiki?: string } | string)[]; title: string; tiers: string[]; slide_size: number
+  find_more?: boolean; more_sources?: string[]
 }
 
 export function fix(id: string, request: string) {
@@ -476,7 +507,23 @@ export function fix(id: string, request: string) {
         if (article && fanWiki) item.page = articleUrl(fanWiki, article)
         if (wiki) item.wiki = wiki
       }
-      const needPictures = [...added, ...repicture]
+      // "A lot is missing": every group again, against its source pages, for what the list lacks.
+      let more: LiteItem[] = []
+      if (value.find_more) {
+        const extra = [...new Set((value.more_sources ?? []).map(String).filter((u) => /^https:\/\/\S+$/.test(u)))].slice(0, 4)
+        const first = list.plan?.groups.find((g) => list.confirmation?.included.includes(g.id))
+        if (first) first.sources = [...new Set([...first.sources, ...extra])]
+        const todo = list.plan && list.confirmation
+          ? chunks(list).map((c) => ({ ...c, sources: [...new Set([...c.sources, ...extra])].slice(0, 20) }))
+          : [{ key: 'more', labels: list.groups, sources: extra }]
+        const known = new Set(list.items.map((i) => i.id))
+        list = await listItems(list, todo, job, meterFix(list), [], async (l) => l, { request })
+        more = list.items.filter((i) => !known.has(i.id))
+        done.push(more.length ? `${more.length} missing item${more.length === 1 ? '' : 's'} added` : 'no missing items found')
+        if (list.items.length >= MAX_ITEMS) done.push(`the list is at its limit of ${MAX_ITEMS} items`)
+      }
+
+      const needPictures = [...added, ...more, ...repicture]
       list = await saveList(list)
       if (needPictures.length) {
         report(job, `Finding pictures for ${needPictures.length} items`)

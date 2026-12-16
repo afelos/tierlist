@@ -287,6 +287,9 @@ const firstSentence = (text: string) => {
   return sentence.length > 90 ? `${sentence.slice(0, 87)}…` : sentence
 }
 
+/** Ways an answer ends when the AI's tools (page reading) went wrong. */
+const TOOL_TROUBLE = /TOO_MANY_TOOL_CALLS|MALFORMED_FUNCTION_CALL|UNEXPECTED_TOOL_CALL/
+
 const BUSY_FOR = 10 * 60_000
 const busyLately = (model: string) => Date.now() - Number(localStorage.getItem(`busy:${model}`) ?? 0) < BUSY_FOR
 // Tests shorten the waits after server errors. A link can't change them.
@@ -338,6 +341,15 @@ async function askModel<T>(model: string, request: Ask, hasOthers = false): Prom
     if (status === 200) {
       countCall(model, tokens)
       request.onUsage?.(tokens)
+      // The AI wandered off reading page after page (TOO_MANY_TOOL_CALLS) and never answered. Asked again without
+      // reading pages, it answers from what it knows and what the app put in the request.
+      const candidate = data?.candidates?.[0]
+      const answered = (candidate?.content?.parts ?? []).some((p: any) => !p.thought && p.text?.trim())
+      if (tools && !answered && TOOL_TROUBLE.test(String(candidate?.finishReason ?? ''))) {
+        tools = false
+        request.onWait?.('The AI got lost reading web pages. Asking again without them')
+        continue
+      }
       return parseAnswer<T>(model, data, !!request.schema)
     }
 
@@ -410,7 +422,8 @@ function parseAnswer<T>(model: string, data: any, json: boolean): Answer<T> {
     .join('')
   const truncated = candidate.finishReason === 'MAX_TOKENS'
   if (!text && candidate.finishReason && !['STOP', 'MAX_TOKENS'].includes(candidate.finishReason)) {
-    throw new AIError('blocked', `The AI stopped without an answer (${candidate.finishReason}).`)
+    const why = TOOL_TROUBLE.test(candidate.finishReason) ? ': it got lost reading web pages. Try again, or ask for less at once' : ''
+    throw new AIError('blocked', `The AI stopped without an answer (${candidate.finishReason})${why}.`)
   }
   const read = (candidate.urlContextMetadata?.urlMetadata ?? [])
     .filter((u: any) => /SUCCESS/.test(u.urlRetrievalStatus ?? ''))

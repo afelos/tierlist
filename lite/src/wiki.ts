@@ -530,21 +530,100 @@ export async function previewImage(url: string, signal?: AbortSignal) {
 
 export type Entry = { src: string; names: string[]; hrefs: string[] }
 
+/** Pages read recently, since a list's source pages are read for its names and again for its pictures. */
+const pages = new Map<string, Promise<string>>()
+
+/** A page's content as HTML, from the wiki's API when we may use it, else the page itself. "" if it can't be read. */
+async function pageHtml(url: string, signal?: AbortSignal): Promise<string> {
+  const where = target(url)
+  if (!where) return ''
+  if (!pages.has(url)) {
+    if (pages.size > 12) pages.delete(pages.keys().next().value!)
+    pages.set(url, (async () => {
+      if (!('api' in where)) return getText(where.html, signal)
+      const data = await getJson(`${where.api}?${query({ action: 'parse', page: where.title, prop: 'text', redirects: '1' })}`, signal)
+      return String(data.parse?.text ?? '')
+    })())
+  }
+  try {
+    return await pages.get(url)!
+  } catch {
+    pages.delete(url)
+    if (signal?.aborted) throw signal.reason
+    return ''
+  }
+}
+
 /** Every picture on a list page, with the names and links next to it, to match items against. */
 export async function pageEntries(url: string, signal?: AbortSignal): Promise<Entry[]> {
+  const html = await pageHtml(url, signal)
+  return html ? entriesFrom(html, url) : []
+}
+
+/**
+ * The names a catalog page lists: the first link of each table row, category entries, gallery captions and the
+ * first link of each item of the page's own lists. Places, items and other links come along too; the AI sorts
+ * them out. Category pages on wikis with an API are read whole, past the 200 a category page shows.
+ */
+export async function pageNames(url: string, signal?: AbortSignal): Promise<string[]> {
   const where = target(url)
   if (!where) return []
-  let html: string
-  try {
-    if ('api' in where) {
-      const data = await getJson(`${where.api}?${query({ action: 'parse', page: where.title, prop: 'text', redirects: '1' })}`, signal)
-      html = data.parse?.text ?? ''
-    } else html = await getText(where.html, signal)
-  } catch {
-    if (signal?.aborted) throw signal.reason
-    return []
+  if ('api' in where && /^category:/i.test(where.title)) {
+    const names: string[] = []
+    let next: string | undefined
+    try {
+      do {
+        const params: Record<string, string> = { action: 'query', list: 'categorymembers', cmtitle: where.title, cmlimit: '500', cmtype: 'page|subcat' }
+        if (next) params.cmcontinue = next
+        const data = await getJson(`${where.api}?${query(params)}`, signal)
+        names.push(...(data.query?.categorymembers ?? []).map((m: { title: string }) => m.title))
+        next = data.continue?.cmcontinue
+      } while (next && names.length < 3000)
+    } catch {
+      if (signal?.aborted) throw signal.reason
+    }
+    return cleanNames(names)
   }
-  return entriesFrom(html, url)
+  const html = await pageHtml(url, signal)
+  return html ? namesFrom(html) : []
+}
+
+export function namesFrom(html: string): string[] {
+  const doc = new DOMParser().parseFromString(html, 'text/html')
+  const root = doc.querySelector('.mw-parser-output') ?? doc.body
+  root.querySelectorAll('.navbox, .toc, .reflist, .references, .mw-references-wrap, .mw-editsection, .noprint, style, script, sup')
+    .forEach((e) => e.remove())
+  const names: string[] = []
+  const firstLink = (box: Element) =>
+    [...box.querySelectorAll('a[href]')].find((a) => a.textContent?.trim() && !a.querySelector('img'))?.textContent?.trim()
+  for (const row of root.querySelectorAll('table tr')) {
+    const name = row.querySelector('td, th') && firstLink(row)
+    if (name) names.push(name)
+  }
+  for (const box of root.querySelectorAll('.mw-category li, .gallerytext, .lightbox-caption, .wikia-gallery-item .title')) {
+    const name = firstLink(box)
+    if (name) names.push(name)
+  }
+  for (const item of root.querySelectorAll(':scope > ul > li, :scope > ol > li, :scope > div > ul > li')) {
+    const name = firstLink(item)
+    if (name && (item.textContent?.length ?? 0) < 300) names.push(name)
+  }
+  return cleanNames(names)
+}
+
+/** Without numbered repeats ("Bowser (2)"), internal code names and long link texts. */
+export function cleanNames(names: string[]) {
+  const seen = new Set<string>()
+  const clean: string[] = []
+  for (const raw of names) {
+    const name = raw.replace(/\s+/g, ' ').replace(/\s*\(\d+\)$/, '').replace(/^Category:/, '').trim()
+    if (!name || name.length > 60 || /^[A-Z0-9]+_[A-Z0-9_]+$/.test(name) || /^\[?edit\]?$/i.test(name)) continue
+    const key = normalize(name)
+    if (!key || seen.has(key)) continue
+    seen.add(key)
+    clean.push(name)
+  }
+  return clean
 }
 
 export function entriesFrom(html: string, pageUrl: string): Entry[] {

@@ -4,7 +4,7 @@ import http from 'node:http'
 
 const state = {
   exhausted: [], zero: [], perMinuteOnce: false, rejectThinking: false, rejectSchemaWithTools: false,
-  truncateFirstBuild: false, serverErrors: 0, serverErrorStatus: 503, stallWithPages: 0, log: [],
+  truncateFirstBuild: false, serverErrors: 0, serverErrorStatus: 503, stallWithPages: 0, tooManyToolCalls: 0, log: [],
 }
 const MODELS = ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.6-flash', 'text-embedding-005']
 
@@ -142,6 +142,12 @@ function script(kind, text) {
         estimated_items: DOMINICAN.length, item_kind: 'food', wiki_language: 'es',
       })
     }
+    if (/paper mario/i.test(text)) {
+      return plan({
+        title: 'Paper Mario Enemies', understanding: 'Every enemy in Paper Mario.', fan_wiki: 'https://www.mariowiki.com', item_kind: 'enemy',
+        groups: [{ label: 'Paper Mario', included: true, note: '', sources: ['https://www.mariowiki.com/Paper_Mario_bestiary'] }], estimated_items: 120,
+      })
+    }
     if (/zombies/i.test(text)) {
       return plan({
         title: 'Call of Duty Zombies Maps', understanding: 'Every Zombies map.', fan_wiki: 'https://callofduty.fandom.com',
@@ -159,6 +165,13 @@ function script(kind, text) {
   if (kind === 'build') {
     const groups = [...(text.match(/Groups to cover now: (.*)/)?.[1] ?? '').matchAll(/"([^"]+)"/g)].map((m) => m[1])
     const read = [...text.matchAll(/^https:\/\/\S+$/gm)].map((m) => m[0])
+    // Like the real AI with a big catalog: it misses a lot the first time, then finds more when asked what's missing.
+    if (groups.includes('Paper Mario')) {
+      const checklist = (text.match(/Names the app found on the source pages \(\d+\)[^\n]*\n(.*)/)?.[1] ?? '').split(' | ').filter(Boolean)
+      const enemies = checklist.filter((n) => /goomba|koopa|bob-omb|shy guy|bill|bones|fuzzy|boo|lakitu|spiny|magikoopa|piranha/i.test(n))
+      const missing = text.includes('a lot is missing')
+      return answer(JSON.stringify({ items: enemies.slice(0, missing ? 12 : 8).map((name) => ({ name, group: 'Paper Mario', article: name, wiki: '' })), note: '' }), 'STOP', read)
+    }
     let items = groups.flatMap((group) => {
       if (ONE_PIECE[group]) return ONE_PIECE[group].map((name) => ({ name, group, article: '', wiki: '' }))
       if (group === 'Starters') return STARTERS.map((s) => ({ ...s, group, wiki: '' }))
@@ -182,6 +195,7 @@ function script(kind, text) {
   if (kind === 'check') return answer(JSON.stringify({ wrong: /Pixar Feature/.test(text) ? [3] : [] }))
   if (kind === 'fix') {
     const change = requested(text)
+    if (/missing a lot/i.test(change)) return answer(JSON.stringify({ ...noChange, reply: 'Looking for the missing enemies.', find_more: true }))
     if (/working on it/i.test(change)) return answer(JSON.stringify({ reply: "Yes, I'm still working on it.", ...noChange }))
     if (/mega/i.test(change)) {
       const megas = [...text.matchAll(/^(i\d+) \| (Mega [^|]+)/gm)].map((m) => ({ id: m[1], article: 'Charizard (Pokémon)', wiki: '' }))
@@ -250,6 +264,13 @@ const server = http.createServer(async (req, res) => {
   if (state.rejectSchemaWithTools && entry.schema && entry.tools) {
     return send(res, 400, { error: { code: 400, message: "Tool use with a response mime type: 'application/json' is unsupported" } })
   }
+  // The AI reading page after page until Google stops it, with no answer.
+  if (state.tooManyToolCalls > 0 && entry.tools && entry.kind === 'fix') {
+    state.tooManyToolCalls--
+    const stuck = answer('', 'TOO_MANY_TOOL_CALLS')
+    return entry.streamed ? stream(res, stuck) : send(res, 200, stuck)
+  }
+  if (entry.kind === 'build') entry.checklist = Number(text.match(/Names the app found on the source pages \((\d+)\)/)?.[1] ?? 0)
   const full = script(entry.kind, text)
   return entry.streamed ? stream(res, full) : send(res, 200, full)
 })
