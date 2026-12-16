@@ -510,7 +510,9 @@ export function fix(id: string, request: string) {
       // "A lot is missing": every group again, against its source pages, for what the list lacks.
       let more: LiteItem[] = []
       if (value.find_more) {
-        const extra = [...new Set((value.more_sources ?? []).map(String).filter((u) => /^https:\/\/\S+$/.test(u)))].slice(0, 4)
+        // Pages the person pasted come first, then catalogs the AI knows of.
+        const pasted = request.match(/https:\/\/\S+/g) ?? []
+        const extra = [...new Set([...pasted, ...(value.more_sources ?? []).map(String)].filter((u) => /^https:\/\/\S+$/.test(u)))].slice(0, 6)
         const first = list.plan?.groups.find((g) => list.confirmation?.included.includes(g.id))
         if (first) first.sources = [...new Set([...first.sources, ...extra])]
         const todo = list.plan && list.confirmation
