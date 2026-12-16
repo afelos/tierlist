@@ -36,16 +36,21 @@ Cloudflare Pages, a repo's `docs/` folder…).
 
 ## Limits worth knowing
 
-- Google doesn't publish the free daily limits. A list takes about 2 requests plus one per group (at most 8 groups
-  get their own request), plus one to check pictures. "Fix it" is one request. When a model's daily limit runs out,
-  the app moves to the next free model; when all are out, it says so. Limits reset at midnight Pacific time.
+- A list usually takes 3 AI requests: understanding the request, listing the items (one more per 250 items), and
+  checking the pictures. "Fix it" is one request. When a model's daily limit runs out, the app moves to the next
+  free model; when all are out, it says so. Limits reset at midnight Pacific time.
 - Gemini's free plan has no Google Search, so lists come from what the AI knows plus the wiki pages it reads (the
   app gives it real Wikipedia pages and the fan wikis it names). Very long or very new lists can have gaps; "Fix it"
   fills them.
 - Free-plan requests may be used by Google to improve its products. Don't type anything private.
 - Keep the app open while a list is being made. If it's closed part way, it continues from where it stopped.
-- Pictures don't use AI requests. They come from the item's own wiki page, a search of the topic's fan wiki by name,
+- Pictures don't use AI requests. They come from the item's own wiki page, a search of the topic's fan wikis by name,
   and Wikipedia. Pictures already saved for another list on the same phone are reused instead of downloaded.
+- Forms and versions ("Mega Charizard X", "Alolan Raichu") usually lead to their subject's wiki page; the app then
+  looks for the form's own file on that page instead of using the page's main picture. Pokémon lists get official
+  artwork from PokeAPI first (`pokemon.ts`), since Bulbapedia turns browsers' requests away.
+- "Fix it" applies the AI's answer at once, then shows what the app actually changed ("Changed: 2 new pictures" or
+  "Nothing was changed"), so a reply can't claim work that isn't happening.
 - Settings shows the AI requests and tokens used today per model. Google doesn't publish the free daily limits; the
   app learns each model's limit the first time it runs out. Each list records how long it took and what it used.
 - Pictures come from Wikipedia and fan wikis that let apps read them. Sites that don't still show their pictures,

@@ -127,7 +127,7 @@ export function ListScreen({ id }: { id: string }) {
         />
       )}
       {list && fix !== undefined && (
-        <FixPanel key={fix} list={list} busy={!!job} draft={fix} onClose={() => setFix(undefined)} onDelete={remove} />
+        <FixPanel key={fix} list={list} busy={!!job} step={job?.step} draft={fix} onClose={() => setFix(undefined)} onDelete={remove} />
       )}
       {list && editingTiers && <TierEditor list={list} onClose={() => setEditingTiers(false)} />}
       {list && sharing === 'menu' && <ShareDialog list={list} onRanking={() => setSharing('ranking')} onClose={() => setSharing(undefined)} />}

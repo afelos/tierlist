@@ -121,12 +121,12 @@ function sameName(a: string, b: string) {
  * for the rest. A search result only counts if its title is the item's name.
  */
 export async function searchPictures(api: string, names: string[], signal?: AbortSignal, limit = 200) {
-  const found = new Map<string, string>()
+  const found = new Map<string, PageImage>()
   const titles = names.map((n) => n.replace(/\s*\(.*?\)\s*/g, ' ').trim())
   const exact = await pageImages(api, titles, signal)
   names.forEach((name, i) => {
-    const src = exact.get(titles[i]!)
-    if (src) found.set(name, src)
+    const hit = exact.get(titles[i]!)
+    if (hit) found.set(name, hit)
   })
   const rest = names.filter((n) => !found.has(n)).slice(0, limit)
   let next = 0
@@ -136,11 +136,16 @@ export async function searchPictures(api: string, names: string[], signal?: Abor
       try {
         const data = await getJson(`${api}?${query({
           action: 'query', generator: 'search', gsrsearch: name.replace(/\s*\(.*?\)\s*/g, ' ').trim(), gsrlimit: '5',
-          prop: 'pageimages', piprop: 'thumbnail', pithumbsize: '320', pilicense: 'any',
+          prop: 'pageimages', piprop: 'thumbnail|name', pithumbsize: '320', pilicense: 'any',
         })}`, signal)
         const pages = (data.query?.pages ?? []).sort((a: any, b: any) => (a.index ?? 0) - (b.index ?? 0))
-        const page = pages.find((p: any) => p.thumbnail?.source && sameName(p.title, name) && !/^List of/i.test(p.title))
-        if (page) found.set(name, absolute(page.thumbnail.source, api)!)
+        const usable = pages.filter((p: any) => p.thumbnail?.source && !/^List of/i.test(p.title))
+        const page = usable.find((p: any) => sameName(p.title, name))
+        // "Gigantamax Charizard" finds "Charizard": the right page to look for the form's file on, though its main picture is wrong.
+        const subject = page ? undefined : usable.find((p: any) => formWords(name, p.title))
+        const hit = page ?? subject
+        const src = hit && absolute(hit.thumbnail.source, api)
+        if (src) found.set(name, { src, page: hit.title, file: hit.pageimage, loose: !page })
       } catch {
         if (signal?.aborted) throw signal.reason
       }
@@ -162,19 +167,28 @@ export async function searchWikipedia(text: string, signal?: AbortSignal): Promi
   }
 }
 
+/** A page's main picture, with the page it's on (after redirects) and its file name. */
+export type PageImage = {
+  src: string
+  page: string
+  file?: string
+  /** Found by searching for a form of the page's subject: only the form's own file will do, not the main picture. */
+  loose?: boolean
+}
+
 /**
  * The main picture of each page, by the title asked for. Redirects to a section, lists and
  * disambiguation pages don't count, since their picture isn't of the thing itself.
  */
 export async function pageImages(api: string, titles: string[], signal?: AbortSignal) {
-  const found = new Map<string, string>()
+  const found = new Map<string, PageImage>()
   const unique = [...new Set(titles.filter(Boolean))]
   for (let i = 0; i < unique.length; i += 50) {
     const batch = unique.slice(i, i + 50)
     let data: any
     try {
       data = await getJson(`${api}?${query({
-        action: 'query', prop: 'pageimages|pageprops', ppprop: 'disambiguation', piprop: 'thumbnail',
+        action: 'query', prop: 'pageimages|pageprops', ppprop: 'disambiguation', piprop: 'thumbnail|name',
         pithumbsize: '320', pilicense: 'any', redirects: '1', titles: batch.join('|'),
       })}`, signal)
     } catch {
@@ -191,10 +205,163 @@ export async function pageImages(api: string, titles: string[], signal?: AbortSi
       if (redirect?.tofragment) continue
       const page = pages.get(redirect?.to ?? name)
       if (!page || page.missing || page.pageprops?.disambiguation !== undefined || /^List of/i.test(page.title)) continue
-      if (page.thumbnail?.source) found.set(title, absolute(page.thumbnail.source, api)!)
+      const src = page.thumbnail?.source && absolute(page.thumbnail.source, api)
+      if (src) found.set(title, { src, page: page.title, file: page.pageimage })
     }
   }
   return found
+}
+
+/** Words of a name, split at spaces, punctuation and where letters meet digits ("0006Charizard"). */
+export function words(text: string) {
+  return text
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/(\d)(\p{L})/gu, '$1 $2')
+    .replace(/(\p{L})(\d)/gu, '$1 $2')
+    .toLowerCase()
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter(Boolean)
+}
+
+/** The same word, allowing for endings: "Alolan" is "Alola", "Galarian" is "Galar". */
+const like = (a: string, b: string) => a === b || (Math.min(a.length, b.length) >= 4 && (a.startsWith(b) || b.startsWith(a)))
+
+const withoutBrackets = (text: string) => text.replace(/\s*\(.*?\)\s*/g, ' ')
+
+/**
+ * When an item's name is a page's subject plus more words ("Mega Charizard X" on the page "Charizard"),
+ * the item is a form of that subject and the page's main picture shows the wrong one. Returns the extra words.
+ */
+export function formWords(name: string, pageTitle: string) {
+  const subject = words(withoutBrackets(pageTitle))
+  const own = words(withoutBrackets(name))
+  if (!subject.length || !subject.every((w) => own.some((t) => like(t, w)))) return undefined
+  const all = words(pageTitle)
+  const extra = own.filter((t) => !all.some((w) => like(t, w)))
+  return extra.length ? extra : undefined
+}
+
+/** The file on a page that best shows a form: it has the form's words, and ideally is named like the main picture. */
+export function formFile(name: string, pageTitle: string, files: string[], main?: string) {
+  const extra = formWords(name, pageTitle)
+  if (!extra) return undefined
+  const subject = words(withoutBrackets(pageTitle))
+  // Words in brackets ("Tauros (Combat Breed)") help choose but aren't required.
+  const bracketed = words(name.match(/\((.*?)\)/)?.[1] ?? '')
+  const mainStem = main?.replace(/\.[a-z0-9]+$/i, '').toLowerCase()
+  let best: string | undefined
+  let bestScore = -Infinity
+  for (const file of files) {
+    const bare = file.replace(/^[^:]+:/, '')
+    if (!/\.(png|jpe?g|webp|gif)$/i.test(bare)) continue
+    const stem = bare.replace(/\.[a-z0-9]+$/i, '')
+    const tokens = words(stem)
+    if (!extra.every((w) => tokens.some((t) => like(t, w))) || !subject.every((w) => tokens.some((t) => like(t, w)))) continue
+    const known = [...extra, ...subject, ...bracketed]
+    const others = tokens.filter((t) => !/^\d+$/.test(t) && !known.some((w) => like(t, w))).length
+    let score = bracketed.filter((w) => tokens.some((t) => like(t, w))).length * 3 - others * 2
+    // "0006Charizard-Mega X.png" next to the main "0006Charizard.png": the same series of artwork.
+    if (mainStem && stem.toLowerCase().startsWith(mainStem)) score += 10
+    if (score > bestScore) {
+      best = file
+      bestScore = score
+    }
+  }
+  return best
+}
+
+/**
+ * Pictures of forms, from the files on the subject's page. Asked once per page; returns
+ * a picture address by item name, for the forms that have their own file.
+ */
+export async function formPictures(api: string, forms: { name: string; page: string; main?: string }[], signal?: AbortSignal) {
+  const byPage = new Map<string, typeof forms>()
+  for (const f of forms) byPage.set(f.page, [...(byPage.get(f.page) ?? []), f])
+  const chosen = new Map<string, string>()
+  const pages = [...byPage.keys()].slice(0, 100)
+  let next = 0
+  await Promise.all(Array.from({ length: Math.min(3, pages.length) }, async () => {
+    while (next < pages.length) {
+      const page = pages[next++]!
+      const files = await pageFiles(api, page, signal)
+      for (const f of byPage.get(page)!) {
+        const file = formFile(f.name, page, files, f.main)
+        if (file) chosen.set(f.name, file)
+      }
+    }
+  }))
+  const urls = await fileUrls(api, [...new Set(chosen.values())], signal)
+  const found = new Map<string, string>()
+  for (const [name, file] of chosen) {
+    const src = urls.get(file)
+    if (src) found.set(name, src)
+  }
+  return found
+}
+
+/** The names of the files a page shows, up to 2000. */
+async function pageFiles(api: string, page: string, signal?: AbortSignal) {
+  const files: string[] = []
+  let more: Record<string, string> = {}
+  for (let i = 0; i < 4; i++) {
+    let data: any
+    try {
+      data = await getJson(`${api}?${query({ action: 'query', prop: 'images', imlimit: 'max', titles: page, ...more })}`, signal)
+    } catch {
+      if (signal?.aborted) throw signal.reason
+      break
+    }
+    for (const p of data.query?.pages ?? []) files.push(...(p.images ?? []).map((im: any) => String(im.title)))
+    if (!data.continue) break
+    more = data.continue
+  }
+  return files
+}
+
+/** Small thumbnails of files, by file name. */
+async function fileUrls(api: string, files: string[], signal?: AbortSignal) {
+  const urls = new Map<string, string>()
+  for (let i = 0; i < files.length; i += 50) {
+    const batch = files.slice(i, i + 50)
+    let data: any
+    try {
+      data = await getJson(`${api}?${query({ action: 'query', prop: 'imageinfo', iiprop: 'url', iiurlwidth: '320', titles: batch.join('|') })}`, signal)
+    } catch {
+      if (signal?.aborted) throw signal.reason
+      continue
+    }
+    const normalized = new Map<string, string>((data.query?.normalized ?? []).map((n: any) => [n.to, n.from]))
+    for (const p of data.query?.pages ?? []) {
+      const info = p.imageinfo?.[0]
+      const src = info && absolute(info.thumburl ?? info.url, api)
+      if (src) urls.set(normalized.get(p.title) ?? p.title, src)
+    }
+  }
+  return urls
+}
+
+/** The title of a wiki article from its address. */
+export function titleOf(url: string) {
+  try {
+    const u = new URL(url)
+    const path = u.pathname.match(/^\/wiki\/(.+)$/)?.[1] ?? u.pathname.slice(1)
+    return decodeURIComponent(path).replace(/_/g, ' ')
+  } catch {
+    return ''
+  }
+}
+
+/** A picture's file name, from its address, for showing the AI which picture an item has. */
+export function fileName(src: string) {
+  try {
+    const parts = new URL(src).pathname.split('/').map(decodeURIComponent)
+    const at = parts.indexOf('revision')
+    const name = at > 0 ? parts[at - 1]! : parts.at(-1)!
+    return name.replace(/^\d+px-/, '')
+  } catch {
+    return ''
+  }
 }
 
 /** The picture a page shows in link previews. Only the page's head is downloaded, since that's where it is. */

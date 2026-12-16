@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { parseJson } from '../lite/src/gemini.ts'
 import { readFile } from '../lite/src/share.ts'
-import { normalize, pathKey, smaller, target } from '../lite/src/wiki.ts'
+import { aboutPokemon, match, tokens } from '../lite/src/pokemon.ts'
+import { fileName, formFile, formWords, normalize, pathKey, smaller, target } from '../lite/src/wiki.ts'
 
 test('parses fenced JSON and rescues answers cut off part way through a list', () => {
   assert.deepEqual(parseJson('```json\n{"a": [1, 2]}\n```'), { a: [1, 2] })
@@ -60,4 +61,67 @@ test('shared files only let expected, safe values through', async () => {
   assert.equal(result.items[1]![2], '')
   assert.deepEqual(Object.keys(result.photos!), ['0'])
   await assert.rejects(readFile(new File(['{"v":2}'], 'x.json')), /isn't a tier list/)
+})
+
+test('tells forms from their subject and picks the form\'s own file', () => {
+  assert.deepEqual(formWords('Mega Charizard X', 'Charizard (Pokémon)'), ['mega', 'x'])
+  assert.deepEqual(formWords('Alolan Raichu', 'Raichu (Pokémon)'), ['alolan'])
+  // The same thing under its page's title, or a page that isn't about it, is not a form.
+  assert.equal(formWords('Charizard', 'Charizard (Pokémon)'), undefined)
+  assert.equal(formWords('Pokémon Red', 'Pokémon Red, Blue, and Yellow'), undefined)
+  assert.equal(formWords('Hito Hito no Mi, Model: Nika', 'Gomu Gomu no Mi'), undefined)
+
+  const files = [
+    'File:0006Charizard.png', 'File:0006Charizard-Mega X.png', 'File:0006Charizard-Mega Y.png', 'File:0006Charizard-Gigantamax.png',
+    'File:Mega Charizard X Pokémon Picross.png', 'File:Red Mega Charizard X PO.png', 'File:Bag Charizardite X Champs Sprite.png',
+    'File:Leon Gigantamax Charizard.png', 'File:Charizard cry.ogg',
+  ]
+  const pick = (name: string) => formFile(name, 'Charizard (Pokémon)', files, '0006Charizard.png')
+  assert.equal(pick('Mega Charizard X'), 'File:0006Charizard-Mega X.png')
+  assert.equal(pick('Mega Charizard Y'), 'File:0006Charizard-Mega Y.png')
+  assert.equal(pick('Gigantamax Charizard'), 'File:0006Charizard-Gigantamax.png')
+  assert.equal(pick('Shiny Charizard'), undefined)
+  // "Alolan" matches "Alola"; words in brackets choose between breeds.
+  assert.equal(formFile('Alolan Raichu', 'Raichu (Pokémon)', ['File:0026Raichu.png', 'File:0026Raichu-Alola.png'], '0026Raichu.png'), 'File:0026Raichu-Alola.png')
+  const tauros = ['File:0128Tauros-Paldea Combat.png', 'File:0128Tauros-Paldea Blaze.png', 'File:0128Tauros-Paldea Aqua.png']
+  assert.equal(formFile('Paldean Tauros (Blaze Breed)', 'Tauros (Pokémon)', tauros, '0128Tauros.png'), 'File:0128Tauros-Paldea Blaze.png')
+})
+
+test('names the picture file an item shows, for the fix prompt', () => {
+  assert.equal(fileName('https://archives.bulbagarden.net/media/upload/thumb/3/38/0006Charizard.png/320px-0006Charizard.png'), '0006Charizard.png')
+  assert.equal(fileName('https://static.wikia.nocookie.net/onepiece/images/a/ab/Gomu_Gomu_no_Mi.png/revision/latest/scale-to-width-down/320?cb=1'), 'Gomu_Gomu_no_Mi.png')
+})
+
+test('matches Pokémon names and forms to PokeAPI entries', () => {
+  const ids: Record<string, number> = {
+    charizard: 6, raichu: 26, 'nidoran-f': 29, farfetchd: 83, 'mr-mime': 122, porygon2: 233, 'giratina-altered': 487,
+    'basculin-red-striped': 550, 'urshifu-single-strike': 892, 'giratina-origin': 10007, 'venusaur-mega': 10033,
+    'charizard-mega-x': 10034, 'charizard-mega-y': 10035, 'raichu-alola': 10100, 'greninja-ash': 10117, 'charizard-gmax': 10196,
+    'typhlosion-hisui': 10233, 'tauros-paldea-combat-breed': 10250, 'tauros-paldea-blaze-breed': 10251,
+  }
+  // Built the way the app builds them from PokeAPI's list.
+  const entries = Object.entries(ids).map(([slug, id]) => ({ slug: tokens(slug.replace(/-/g, ' ')), id }))
+  const id = (name: string) => match(entries, name)?.id
+  assert.equal(id('Charizard'), 6)
+  assert.equal(id('Mega Charizard X'), 10034)
+  assert.equal(id('Charizard (Mega Y)'), 10035)
+  assert.equal(id('Gigantamax Charizard'), 10196)
+  assert.equal(id('Mega Venusaur'), 10033)
+  assert.equal(id('Alolan Raichu'), 10100)
+  assert.equal(id('Hisuian Typhlosion'), 10233)
+  assert.equal(id('Paldean Tauros (Blaze Breed)'), 10251)
+  assert.equal(id('Ash-Greninja'), 10117)
+  assert.equal(id('Giratina'), 487)
+  assert.equal(id('Giratina (Origin Forme)'), 10007)
+  assert.equal(id('Urshifu'), 892)
+  assert.equal(id("Farfetch'd"), 83)
+  assert.equal(id('Mr. Mime'), 122)
+  assert.equal(id('Porygon2'), 233)
+  assert.equal(id('Nidoran♀'), 29)
+  // Not Pokémon, or not a form that exists: no match rather than a wrong one.
+  assert.equal(id('Pokémon Red'), undefined)
+  assert.equal(id('Shiny Charizard'), undefined)
+  assert.equal(id('Ash Ketchum'), undefined)
+  assert.ok(aboutPokemon('starter Pokemon and their forms https://bulbapedia.bulbagarden.net'))
+  assert.ok(!aboutPokemon('Every Pixar movie'))
 })

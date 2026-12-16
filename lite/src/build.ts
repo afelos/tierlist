@@ -1,6 +1,7 @@
 import { DEFAULT_TIERS, type Tier } from '../../shared/types.ts'
 import { AIError, ask, type Part } from './gemini.ts'
-import { choose, contactSheets, fetchPictures, findPictures, reusePictures } from './pictures.ts'
+import { choose, contactSheets, fetchPictures, findPictures, reusePictures, type Sources } from './pictures.ts'
+import { aboutPokemon } from './pokemon.ts'
 import {
   buildPrompt, buildSystem, checkSchema, checkSystem, fixPrompt, fixSchema, fixSystem, itemsSchema, MAX_ITEMS,
   planSchema, planSystem,
@@ -58,6 +59,15 @@ async function load(id: string) {
 
 // Planning
 
+/** The home of a site from a URL the AI gave, if it's a real https address. */
+const origin = (url: unknown) => {
+  try {
+    return /^https:\/\/[^\s/]+/.test(String(url ?? '')) ? new URL(String(url)).origin : undefined
+  } catch {
+    return undefined
+  }
+}
+
 export async function createList(prompt: string) {
   const now = Date.now()
   const list: LiteList = {
@@ -88,7 +98,8 @@ export function plan(id: string, note?: string) {
       const planned: Plan = {
         title: String(value.title || list.prompt).slice(0, 80),
         understanding: String(value.understanding ?? ''),
-        fan_wiki: /^https:\/\/[^\s/]+/.test(String(value.fan_wiki ?? '')) ? new URL(String(value.fan_wiki)).origin : undefined,
+        fan_wiki: origin(value.fan_wiki),
+        more_wikis: [...new Set((Array.isArray(value.more_wikis) ? value.more_wikis : []).map(origin).filter((o): o is string => !!o))].slice(0, 2),
         groups: (value.groups ?? []).slice(0, 30).map((g, i) => ({
           id: `g${i + 1}`,
           label: String(g.label).slice(0, 40),
@@ -154,7 +165,12 @@ export const sourcesOf = (list: LiteList) =>
 
 type Found = { name: string; group: string; article?: string; wiki?: string }
 
-export const picturesFrom = (list: LiteList) => ({ pages: sourcesOf(list), fanWiki: list.plan?.fan_wiki })
+export const picturesFrom = (list: LiteList): Sources => ({
+  pages: sourcesOf(list),
+  fanWiki: list.plan?.fan_wiki,
+  moreWikis: list.plan?.more_wikis,
+  pokemon: aboutPokemon([list.prompt, list.title, list.plan?.fan_wiki, ...sourcesOf(list)].join(' ')),
+})
 
 /** Adds found items, merging the same thing found under several groups. Returns the new ones. */
 function addItems(list: LiteList, found: Found[], groups: string[]) {
@@ -356,8 +372,13 @@ function tiersFrom(labels: string[], old: Tier[]): Tier[] {
   })
 }
 
+type FixAnswer = {
+  reply: string; remove: string[]; rename: { id: string; name: string }[]; add: Found[]
+  new_picture: ({ id: string; article?: string } | string)[]; title: string; tiers: string[]; slide_size: number
+}
+
 export function fix(id: string, request: string) {
-  return run(id, 'Working on it', async (job) => {
+  return run(id, 'Asking the AI', async (job) => {
     const signal = job.controller.signal
     let list = snapshot(await load(id))
     list.messages = [...list.messages, { role: 'user', text: request, at: Date.now() }]
@@ -365,41 +386,82 @@ export function fix(id: string, request: string) {
     try {
       const urls = [...new Set([...(request.match(/https:\/\/\S+/g) ?? []), ...sourcesOf(list)])].slice(0, 20)
       const text = `${fixPrompt(list, request)}${urls.length ? `\n\nPages you can read if needed:\n${urls.join('\n')}` : ''}`
-      const { value } = await ask<{
-        reply: string; remove: string[]; rename: { id: string; name: string }[]; add: Found[]
-        new_picture: string[]; title: string; tiers: string[]; slide_size: number
-      }>({ system: fixSystem(), parts: [{ text }], schema: fixSchema, readUrls: urls.length > 0, signal, onWait: (m) => report(job, m) })
+      const { value } = await ask<FixAnswer>({
+        system: fixSystem(), parts: [{ text }], schema: fixSchema, readUrls: urls.length > 0, signal,
+        onWait: (m) => report(job, m), onUsage: meter(list),
+      })
+      report(job, 'Making the changes')
+      const done: string[] = []
+      const count = (n: number, what: string) => n > 0 && done.push(`${n} ${what}`)
 
       const remove = new Set(value.remove ?? [])
+      const before = list.items.length
       list.items = list.items.filter((i) => !remove.has(i.id))
+      count(before - list.items.length, 'removed')
+      let renamed = 0
       for (const { id: itemId, name } of value.rename ?? []) {
         const item = list.items.find((i) => i.id === itemId)
-        if (item && name?.trim()) item.name = name.trim().slice(0, 100)
+        if (item && name?.trim() && name.trim() !== item.name) {
+          item.name = name.trim().slice(0, 100)
+          renamed++
+        }
       }
+      count(renamed, 'renamed')
       for (const f of value.add ?? []) if (f.group && !list.groups.includes(f.group)) list.groups.push(String(f.group).slice(0, 40))
       const added = addItems(list, value.add ?? [], list.groups)
-      if (value.title?.trim()) list.title = value.title.trim().slice(0, 80)
-      if (value.tiers?.length) list.tiers = tiersFrom(value.tiers.map(String), list.tiers)
-      if (value.slide_size > 0) list.slideSize = Math.min(120, Math.max(6, Math.round(value.slide_size)))
+      count(added.length, 'added')
+      if (value.title?.trim() && value.title.trim() !== list.title) {
+        list.title = value.title.trim().slice(0, 80)
+        done.push('new title')
+      }
+      if (value.tiers?.length) {
+        list.tiers = tiersFrom(value.tiers.map(String), list.tiers)
+        done.push('new tiers')
+      }
+      if (value.slide_size > 0) {
+        list.slideSize = Math.min(120, Math.max(6, Math.round(value.slide_size)))
+        done.push(`${list.slideSize} items per slide`)
+      }
 
-      const repicture = list.items.filter((i) => (value.new_picture ?? []).includes(i.id))
+      // Wrong pictures: searched for again, from the page the AI suggests if it gave one.
+      const asked = new Map((value.new_picture ?? []).map((p) => (typeof p === 'string' ? [p, ''] : [p.id, String(p.article ?? '').trim()])))
+      const repicture = list.items.filter((i) => asked.has(i.id))
+      const fanWiki = list.plan?.fan_wiki
       for (const item of repicture) {
         if (item.src) item.rejected.push(item.src)
         item.src = undefined
         item.pic = undefined
+        const article = asked.get(item.id)
+        if (article && fanWiki) item.page = articleUrl(fanWiki, article)
       }
-      const needPictures = [...added, ...repicture.filter((i) => !i.alts.some((a) => !i.rejected.includes(a)))]
+      const needPictures = [...added, ...repicture]
       list = await saveList(list)
-      await reusePictures(list, needPictures)
-      const stillNeed = needPictures.filter((i) => !i.src && !i.pic)
-      if (stillNeed.length) await findPictures(stillNeed, picturesFrom(list), signal, (m) => report(job, m))
-      await fetchPictures([...added, ...repicture], signal, (m) => report(job, m))
+      if (needPictures.length) {
+        report(job, `Finding pictures for ${needPictures.length} items`)
+        await reusePictures(list, needPictures)
+        const stillNeed = needPictures.filter((i) => !i.src && !i.pic)
+        if (stillNeed.length) await findPictures(stillNeed, picturesFrom(list), signal, (m) => report(job, m))
+        await fetchPictures(needPictures, signal, (m) => report(job, m))
+      }
+      const found = repicture.filter((i) => i.src).length
+      if (repicture.length) {
+        done.push(`${found} new picture${found === 1 ? '' : 's'}`)
+        const none = repicture.filter((i) => !i.src)
+        if (none.length) {
+          done.push(`no other picture found for ${none.length <= 3 ? none.map((i) => i.name).join(', ') : `${none.length} items`} (tap one to add a picture yourself)`)
+        }
+      }
 
-      const reply = String(value.reply || 'Done.')
-      await saveList({ ...list, messages: [...list.messages, { role: 'ai', text: reply, at: Date.now() }] })
+      const changes = done.length ? `Changed: ${done.join('; ')}.` : 'Nothing was changed.'
+      const reply = String(value.reply || (done.length ? 'Done.' : ''))
+      await saveList({ ...list, messages: [...list.messages, { role: 'ai', text: reply, changes, at: Date.now() }] })
     } catch (error) {
       const current = await load(id)
-      await saveList({ ...current, messages: [...current.messages, { role: 'ai', text: message(error), at: Date.now() }] })
+      await saveList({
+        ...current,
+        stats: list.stats,
+        messages: [...current.messages, { role: 'ai', text: message(error), changes: 'Nothing was changed.', at: Date.now() }],
+      })
     }
   })
 }

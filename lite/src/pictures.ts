@@ -1,7 +1,11 @@
+import { pokemonPictures } from './pokemon.ts'
 import { within } from './signals.ts'
 import { getLists, getPic, putPic } from './store.ts'
 import type { LiteItem, LiteList } from './types.ts'
-import { apiFor, articleUrl, normalize, pageEntries, pageImages, pathKey, previewImage, searchPictures, target, WIKIPEDIA, type Entry } from './wiki.ts'
+import {
+  apiFor, articleUrl, formPictures, formWords, normalize, pageEntries, pageImages, pathKey, previewImage, searchPictures, target, titleOf,
+  WIKIPEDIA, type Entry, type PageImage,
+} from './wiki.ts'
 
 const SIZE = 256
 
@@ -17,7 +21,14 @@ async function pool<T>(list: T[], size: number, work: (item: T, index: number) =
   }))
 }
 
-export type Sources = { pages: string[]; fanWiki?: string }
+export type Sources = {
+  pages: string[]
+  fanWiki?: string
+  /** More fan wikis about the topic, in case the main one turns the app away. */
+  moreWikis?: string[]
+  /** The list is about Pokémon: official artwork comes first. */
+  pokemon?: boolean
+}
 
 /**
  * Finds picture candidates for items, best first: the item's own fan wiki page, the list pages the AI
@@ -31,6 +42,39 @@ export async function findPictures(items: LiteItem[], where: Sources, signal: Ab
   }
   const missing = () => items.filter((i) => !candidates.get(i.id)!.length)
 
+  // A form ("Mega Charizard X") usually leads to its subject's page ("Charizard"), whose main picture shows
+  // the plain one. Those are set aside to look for the form's own file on that page, and used only as a last resort.
+  const forms: { item: LiteItem; api: string; hit: PageImage }[] = []
+  const tried = new Set<string>()
+  const fallback = new Map<string, string[]>()
+  const take = (item: LiteItem, api: string, hit?: PageImage) => {
+    if (!hit) return
+    if (!formWords(item.name, hit.page)) return add(item, hit.src)
+    const key = `${item.id}|${api}|${hit.page}`
+    if (tried.has(key)) return
+    tried.add(key)
+    forms.push({ item, api, hit })
+    if (!hit.loose) fallback.set(item.id, [...(fallback.get(item.id) ?? []), hit.src])
+  }
+  const settleForms = async () => {
+    const todo = forms.splice(0).filter((f) => !candidates.get(f.item.id)!.length)
+    if (!todo.length) return
+    progress(`Looking for pictures of ${todo.length} forms`)
+    const byApi = new Map<string, typeof todo>()
+    for (const f of todo) byApi.set(f.api, [...(byApi.get(f.api) ?? []), f])
+    for (const [api, list] of byApi) {
+      const found = await formPictures(api, list.map((f) => ({ name: f.item.name, page: f.hit.page, main: f.hit.file })), signal)
+      for (const f of list) add(f.item, found.get(f.item.name))
+    }
+  }
+
+  // 0. Pokémon: official artwork of the exact form, from one download of the whole Pokédex.
+  if (where.pokemon) {
+    progress('Looking up Pokémon artwork')
+    const found = await pokemonPictures(items.map((i) => i.name), signal)
+    for (const item of items) add(item, found.get(item.name))
+  }
+
   // 1. Each item's own page, asked in batches from wikis with an API.
   progress('Looking up pictures on the wikis')
   const byApi = new Map<string, LiteItem[]>()
@@ -41,8 +85,9 @@ export async function findPictures(items: LiteItem[], where: Sources, signal: Ab
   for (const [api, list] of byApi) {
     const titles = list.map((i) => (target(i.page!) as { title: string }).title)
     const found = await pageImages(api, titles, signal)
-    list.forEach((item, n) => add(item, found.get(titles[n]!)))
+    list.forEach((item, n) => take(item, api, found.get(titles[n]!)))
   }
+  await settleForms()
 
   // 2. The list pages the AI was pointed at: match their pictures by link, then by name.
   const pages = [...new Set(where.pages)].slice(0, 12)
@@ -58,27 +103,29 @@ export async function findPictures(items: LiteItem[], where: Sources, signal: Ab
     for (const name of entry.names) if (!byName.has(name)) byName.set(name, entry.src)
   }
   for (const item of items) {
-    if (item.page) add(item, byHref.get(pathKey(item.page, item.page)))
+    if (item.page && !formWords(item.name, titleOf(item.page))) add(item, byHref.get(pathKey(item.page, item.page)))
     add(item, byName.get(normalize(item.name)))
   }
 
   // 3. The topic's fan wikis, searched by name. This finds most things that have no Wikipedia article.
-  const wikis = [...new Set([where.fanWiki, ...pages].filter((u): u is string => !!u && !/wikipedia\.org/.test(u)).map((u) => new URL(u).origin))]
+  const wikis = [...new Set([where.fanWiki, ...(where.moreWikis ?? []), ...pages]
+    .filter((u): u is string => !!u && !/wikipedia\.org/.test(u)).map((u) => new URL(u).origin))]
   for (const wiki of wikis) {
     const api = await apiFor(wiki, signal)
     const todo = missing()
     if (!api || !todo.length) continue
     progress(`Searching ${new URL(wiki).hostname} for ${todo.length} pictures`)
     const found = await searchPictures(api, todo.map((i) => i.name), signal)
-    for (const item of todo) add(item, found.get(item.name))
+    for (const item of todo) take(item, api, found.get(item.name))
   }
 
   // 4. The item's own Wikipedia article.
   const withWiki = items.filter((i) => i.wiki)
   if (withWiki.length) {
     const found = await pageImages(WIKIPEDIA, withWiki.map((i) => i.wiki!), signal)
-    for (const item of withWiki) add(item, found.get(item.wiki!))
+    for (const item of withWiki) take(item, WIKIPEDIA, found.get(item.wiki!))
   }
+  await settleForms()
 
   // 5. Wikis that ask apps to stay off their API (Mario Wiki): the picture each article shows in link
   //    previews, reading only the top of the page. Articles are guessed from the name if the AI gave none.
@@ -93,6 +140,9 @@ export async function findPictures(items: LiteItem[], where: Sources, signal: Ab
   // 6. A picture address the AI gave. It's checked when downloaded, since a made-up address won't load.
   for (const item of items) add(item, item.hint)
 
+  // 7. Last resort for a form: its subject's picture, which is better than none.
+  for (const item of items) for (const src of fallback.get(item.id) ?? []) add(item, src)
+
   for (const item of items) {
     const found = candidates.get(item.id)!
     item.alts = [...found, ...item.alts.filter((a) => !found.includes(a))].filter((a) => !item.rejected.includes(a))
@@ -102,8 +152,9 @@ export async function findPictures(items: LiteItem[], where: Sources, signal: Ab
 /** What identifies an item across lists: its pages, and its name within the same fan wiki. */
 function identities(item: LiteItem, list: LiteList) {
   const keys: string[] = []
-  if (item.page) keys.push(`page:${pathKey(item.page, item.page)}`)
-  if (item.wiki) keys.push(`wiki:${item.wiki.toLowerCase()}`)
+  // The subject's page doesn't identify a form of it: "Mega Charizard X" may point at the page "Charizard".
+  if (item.page && !formWords(item.name, titleOf(item.page))) keys.push(`page:${pathKey(item.page, item.page)}`)
+  if (item.wiki && !formWords(item.name, item.wiki)) keys.push(`wiki:${item.wiki.toLowerCase()}`)
   // A bare name only means the same thing on the same topic's wiki: "Boo" in Mario isn't "Boo" in Pixar.
   const hosts = [list.plan?.fan_wiki, ...(list.plan?.groups.flatMap((g) => g.sources) ?? [])]
     .flatMap((u) => { try { return u ? [new URL(u).hostname] : [] } catch { return [] } })

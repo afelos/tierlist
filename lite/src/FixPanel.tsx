@@ -4,15 +4,15 @@ import { copyList, fix, undo } from './build.ts'
 import { describeStats } from './stats.ts'
 import type { LiteList } from './types.ts'
 
-type Props = { list: LiteList; busy: boolean; draft: string; onClose: () => void; onDelete: () => void }
+type Props = { list: LiteList; busy: boolean; step?: string; draft: string; onClose: () => void; onDelete: () => void }
 
-export function FixPanel({ list, busy, draft, onClose, onDelete }: Props) {
+export function FixPanel({ list, busy, step, draft, onClose, onDelete }: Props) {
   const [text, setText] = useState(draft)
   const end = useRef<HTMLDivElement>(null)
   useEffect(() => {
     // In braces: newer browsers return a promise from scrollIntoView, which React would take for a cleanup.
     end.current?.scrollIntoView({ block: 'nearest' })
-  }, [list.messages.length, busy])
+  }, [list.messages.length, busy, step])
 
   function submit(event: React.FormEvent) {
     event.preventDefault()
@@ -29,9 +29,16 @@ export function FixPanel({ list, busy, draft, onClose, onDelete }: Props) {
         </p>
         {list.stats && <p className="muted small stats">This list: {describeStats(list.stats)}.</p>}
         {list.messages.map((message, i) => (
-          <div key={i} className={`message ${message.role}`}>{message.text}</div>
+          <div key={i} className={`message ${message.role}`}>
+            {message.text}
+            {message.changes && <small className="changes">{message.changes}</small>}
+          </div>
         ))}
-        {busy && <div className="message ai muted">Working on it…</div>}
+        {busy && (
+          <div className="message ai muted working-line" role="status">
+            <span className="dot-spinner" aria-hidden /> {step ?? 'Working on it'}…
+          </div>
+        )}
         <div ref={end} />
       </div>
       <form className="stack tight" onSubmit={submit}>

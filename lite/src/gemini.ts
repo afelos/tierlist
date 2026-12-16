@@ -1,4 +1,5 @@
 import { countCall, learnLimit, learnMinuteLimit, minuteLimit, pacificDay, resetTime, settings } from './store.ts'
+import { within } from './signals.ts'
 
 /**
  * Free models, best first. Each has its own daily limit, so when one runs out the next one takes over.
@@ -44,6 +45,8 @@ export type Ask = {
 
 export type Answer<T> = { value: T; truncated: boolean; model: string; read: string[] }
 
+const ANSWER_TIMEOUT = 5 * 60_000
+
 async function call(model: string, body: object, signal?: AbortSignal) {
   let response: Response
   try {
@@ -51,10 +54,14 @@ async function call(model: string, body: object, signal?: AbortSignal) {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-goog-api-key': settings.key },
       body: JSON.stringify(body),
-      signal,
+      // Without a limit, a stalled connection would leave the app "working" forever.
+      signal: within(ANSWER_TIMEOUT, signal),
     })
   } catch (error) {
     if (signal?.aborted) throw error
+    if ((error as Error).name === 'TimeoutError') {
+      throw new AIError('network', 'The AI took more than 5 minutes to answer, so the app stopped waiting. Try again.')
+    }
     throw new AIError('network', "Couldn't reach the AI. Check the internet connection.")
   }
   const data = await response.json().catch(() => ({}))

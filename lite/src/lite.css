@@ -13,3 +13,9 @@ select { width: 100%; min-height: 44px; padding: 0 10px; border: 1px solid var(-
 .usage-table { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
 .usage-table td, .usage-table th { padding: 6px 4px; border-bottom: 1px solid var(--line); text-align: left; }
 .usage-table td:not(:first-child), .usage-table th:not(:first-child) { text-align: right; }
+
+/* Fix chat: what the app actually changed, and a live progress line. */
+.message .changes { margin-top: 6px; font-size: 0.85em; }
+.working-line { display: flex; align-items: center; gap: 8px; }
+.dot-spinner { width: 14px; height: 14px; flex: none; border: 2px solid var(--raised); border-top-color: var(--accent); border-radius: 50%; animation: spin 0.9s linear infinite; }
+@media (prefers-reduced-motion: reduce) { .dot-spinner { animation-duration: 3s; } }

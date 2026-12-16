@@ -28,7 +28,14 @@ export type Plan = {
 }
 
 export type Confirmation = { included: string[]; answers: Record<string, string>; note: string }
-export type Message = { role: 'user' | 'ai'; text: string; by?: string; at: number }
+export type Message = {
+  role: 'user' | 'ai'
+  text: string
+  by?: string
+  at: number
+  /** What the app actually changed, counted by the app rather than told by the AI. */
+  changes?: string
+}
 export type Status = 'planning' | 'confirm' | 'building' | 'ready' | 'error'
 
 export type Template = {

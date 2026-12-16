@@ -29,6 +29,8 @@ export type Plan = {
   understanding: string
   /** Home page of the topic's main fan wiki, where pictures are searched by name. */
   fan_wiki?: string
+  /** Other fan wikis about the topic, searched too in case the main one turns the app away. */
+  more_wikis?: string[]
   groups: PlanGroup[]
   questions: { id: string; question: string; options: string[]; recommended: string }[]
   estimated_items: number
