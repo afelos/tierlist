@@ -73,7 +73,10 @@ function failure(status: number, data: any): Failure {
     message: String(error.message ?? ''),
     daily: /per ?day|PerDay|daily/i.test(`${quotaIds} ${error.message ?? ''}`),
     retryAfter: delay ? Math.ceil(parseFloat(delay)) : 20,
-    limit: Number(String(error.message ?? '').match(/limit: (\d+)/)?.[1]) || undefined,
+    limit: (() => {
+      const match = String(error.message ?? '').match(/limit: (\d+)/)
+      return match ? Number(match[1]) : undefined
+    })(),
   }
 }
 
@@ -146,7 +149,8 @@ export async function ask<T>(request: Ask): Promise<Answer<T>> {
 
   let lastQuota = false
   for (const model of models) {
-    if (!chosen && localStorage.getItem(exhaustedKey(model))) {
+    // A model with no free requests at all is skipped for good; one that ran out today, until the reset.
+    if (!chosen && (localStorage.getItem(exhaustedKey(model)) || localStorage.getItem(`nofree:${model}`))) {
       lastQuota = true
       continue
     }
@@ -165,6 +169,9 @@ export async function ask<T>(request: Ask): Promise<Answer<T>> {
   throw new AIError('other', 'The AI is not available right now. Try again in a few minutes.')
 }
 
+/** Options a model has refused before, so they aren't sent again. */
+type Quirks = { noThinking?: boolean; noSchema?: boolean; noSchemaWithTools?: boolean; noTools?: boolean; maxTokens?: number }
+
 /** This model can't answer now; try the next one. */
 class Skip extends Error {
   quota: boolean
@@ -175,11 +182,17 @@ class Skip extends Error {
 }
 
 async function askModel<T>(model: string, request: Ask): Promise<Answer<T>> {
-  // Some models reject some options. Each one is dropped once if the model complains about it.
-  let thinking = true
-  let schema = !!request.schema
-  let tools = !!request.readUrls
-  let maxTokens = request.maxTokens ?? 32768
+  // Some models reject some options. Each one is dropped if the model complains about it, and remembered,
+  // because refused requests still count against the free limits.
+  const quirks: Quirks = JSON.parse(localStorage.getItem(`quirks:${model}`) ?? '{}')
+  const remember = (patch: Quirks) => {
+    Object.assign(quirks, patch)
+    localStorage.setItem(`quirks:${model}`, JSON.stringify(quirks))
+  }
+  let thinking = !quirks.noThinking
+  let tools = !!request.readUrls && !quirks.noTools
+  let schema = !!request.schema && !quirks.noSchema && !(tools && quirks.noSchemaWithTools)
+  let maxTokens = Math.min(request.maxTokens ?? 32768, quirks.maxTokens ?? Infinity)
   let busy = 0
   for (let attempt = 0; attempt < 8; attempt++) {
     const instructions = schema || !request.schema
@@ -207,6 +220,7 @@ async function askModel<T>(model: string, request: Ask): Promise<Answer<T>> {
 
     const f = failure(status, data)
     if (status === 429 && f.limit) (f.daily ? learnLimit : learnMinuteLimit)(model, f.limit)
+    if (status === 429 && f.limit === 0) localStorage.setItem(`nofree:${model}`, '1')
     if (status === 404) throw new Skip(false)
     if (status === 429) {
       if (f.daily || f.retryAfter > 90) throw new Skip(true)
@@ -222,19 +236,23 @@ async function askModel<T>(model: string, request: Ask): Promise<Answer<T>> {
     }
     if (status === 400 && thinking && /think/i.test(f.message)) {
       thinking = false
+      remember({ noThinking: true })
       continue
     }
     if (status === 400 && maxTokens > 8192 && /output.?tokens/i.test(f.message)) {
       maxTokens = 8192
+      remember({ maxTokens })
       continue
     }
     if (status === 400 && schema && /schema|mime|json/i.test(f.message)) {
       schema = false
+      remember(tools ? { noSchemaWithTools: true } : { noSchema: true })
       continue
     }
     if (status === 400 && tools && /tool|url.?context/i.test(f.message)) {
       // Without page reading the AI works from what it knows, which is still worth having.
       tools = false
+      remember({ noTools: true })
       continue
     }
     if (status === 400 && /not (supported|found)|unsupported model/i.test(f.message)) throw new Skip(false)
