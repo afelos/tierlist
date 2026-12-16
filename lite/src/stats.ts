@@ -1,4 +1,5 @@
 import { knownLimit, resetTime, usageToday } from './store.ts'
+import type { LiteList } from './types.ts'
 
 export function duration(seconds: number) {
   if (seconds < 60) return `${seconds} s`
@@ -9,8 +10,13 @@ export function duration(seconds: number) {
 
 export const tokens = (n: number) => (n >= 10_000 ? `${Math.round(n / 1000)}k` : n.toLocaleString())
 
-export function describeStats(stats: { requests: number; tokens: number; seconds: number }) {
-  return `made in ${duration(stats.seconds)} with ${stats.requests} AI request${stats.requests === 1 ? '' : 's'} (${tokens(stats.tokens)} tokens)`
+const requests = (n: number) => `${n} AI request${n === 1 ? '' : 's'}`
+
+export function describeStats(stats: NonNullable<LiteList['stats']>) {
+  const made = `made in ${duration(stats.seconds)} with ${requests(stats.requests)} (${tokens(stats.tokens)} tokens)`
+  const f = stats.fixes
+  if (!f?.count) return made
+  return `${made}; ${f.count} fix${f.count === 1 ? '' : 'es'} used ${requests(f.requests)} (${tokens(f.tokens)} tokens)`
 }
 
 /** One line about today's AI use, with the daily limit when Google has told us what it is. */

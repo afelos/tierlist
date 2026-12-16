@@ -200,6 +200,16 @@ function addItems(list: LiteList, found: Found[], groups: string[]) {
 }
 
 /** Counts a job's AI use into the list's statistics. */
+/** Counts a fix's AI use separately, so the list's own cost stays what it took to make. */
+function meterFix(list: LiteList) {
+  list.stats ??= { requests: 0, tokens: 0, seconds: 0 }
+  const fixes = (list.stats.fixes ??= { count: 0, requests: 0, tokens: 0 })
+  return (tokens: number) => {
+    fixes.requests += 1
+    fixes.tokens += tokens
+  }
+}
+
 function meter(list: LiteList) {
   list.stats ??= { requests: 0, tokens: 0, seconds: 0 }
   return (tokens: number) => {
@@ -388,8 +398,9 @@ export function fix(id: string, request: string) {
       const text = `${fixPrompt(list, request)}${urls.length ? `\n\nPages you can read if needed:\n${urls.join('\n')}` : ''}`
       const { value } = await ask<FixAnswer>({
         system: fixSystem(), parts: [{ text }], schema: fixSchema, readUrls: urls.length > 0, signal,
-        onWait: (m) => report(job, m), onUsage: meter(list),
+        onWait: (m) => report(job, m), onUsage: meterFix(list),
       })
+      list.stats!.fixes!.count += 1
       report(job, 'Making the changes')
       const done: string[] = []
       const count = (n: number, what: string) => n > 0 && done.push(`${n} ${what}`)

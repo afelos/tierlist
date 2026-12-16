@@ -62,7 +62,13 @@ export type LiteList = {
   note?: string
   history: Snapshot[]
   /** How making the list went: AI requests and tokens used, and how long it took. */
-  stats?: { requests: number; tokens: number; seconds: number }
+  stats?: {
+    requests: number
+    tokens: number
+    seconds: number
+    /** "Fix it" use, kept apart from making the list. Lists fixed before this was added have it in the totals above. */
+    fixes?: { count: number; requests: number; tokens: number }
+  }
   /** Set when the list came from someone else's share link. */
   from?: string
   createdAt: number
