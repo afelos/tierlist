@@ -284,6 +284,18 @@ try {
   check('a row asked for in the prompt is there from the start', (await page.evaluate(() => [...document.querySelectorAll('.tier-label')].at(-1)?.textContent)) === "Haven't played")
   check('nearly every indie game has a picture', without.length <= 3, `${games.length - without.length}/${games.length}`)
 
+  // Dominican food: obscure for English Wikipedia. The local Wikipedia and Commons fill gaps, without namesakes or repeats.
+  await makeList('50 Dominican foods')
+  const t6 = Date.now()
+  await clickText('Looks right')
+  await page.waitForSelector('.board', { timeout: 400000 })
+  const dishes = Object.entries(await listItems())
+  const srcs = dishes.map(([, d]) => d.src).filter(Boolean)
+  console.log(`  dominican: ${srcs.length}/${dishes.length} pictures in ${((Date.now() - t6) / 1000).toFixed(0)}s`)
+  check('most Dominican dishes get a picture', srcs.length >= 28, `${srcs.length}/${dishes.length}`)
+  check('no picture is used for two dishes', new Set(srcs).size === srcs.length)
+  check('no namesakes: Chenchén is not an athlete, Jalao not a palace', !/Guan_Chenchen|Khana/.test(srcs.join(' ')))
+
   // Daily limit on the best model: the next one takes over. A refused option is remembered.
   await control({ exhausted: ['gemini-4-hydrogen'], perMinuteOnce: true, rejectSchemaWithTools: true })
   const t1 = Date.now()

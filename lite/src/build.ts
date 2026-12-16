@@ -8,7 +8,7 @@ import {
 } from './prompts.ts'
 import { getList, newId, saveList } from './store.ts'
 import type { Confirmation, LiteItem, LiteList, Plan } from './types.ts'
-import { articleUrl, normalize, searchWikipedia } from './wiki.ts'
+import { articleUrl, normalize, searchWikipedia, topicWords } from './wiki.ts'
 
 // Work runs in the open app. Leaving a list doesn't stop it; closing the app does, and it continues on reopening.
 export type Job = { step: string; log: string[]; controller: AbortController }
@@ -115,6 +115,7 @@ export function plan(id: string, note?: string) {
         })).filter((q) => q.options.length > 1),
         estimated_items: Math.min(MAX_ITEMS, Math.max(1, Number(value.estimated_items) || 20)),
         item_kind: String(value.item_kind ?? '').trim().slice(0, 40) || undefined,
+        wiki_language: /^[a-z]{2,3}$/.test(String(value.wiki_language ?? '')) ? String(value.wiki_language) : undefined,
         tiers: (Array.isArray(value.tiers) ? value.tiers : []).map((t) => String(t).trim().slice(0, 24)).filter(Boolean).slice(0, 12),
       }
       if (!planned.groups.length) {
@@ -174,6 +175,8 @@ export const picturesFrom = (list: LiteList): Sources => ({
   fanWiki: list.plan?.fan_wiki,
   moreWikis: list.plan?.more_wikis,
   kind: list.plan?.item_kind,
+  lang: list.plan?.wiki_language,
+  topic: topicWords(list.title, list.plan?.item_kind, ...list.groups),
   pokemon: aboutPokemon([list.prompt, list.title, list.plan?.fan_wiki, ...sourcesOf(list)].join(' ')),
 })
 
@@ -328,7 +331,7 @@ async function checkPictures(list: LiteList, job: Job, onUsage?: (tokens: number
   if (!sheets.length) return
   const numbers = new Map(sheets.flatMap((s) => [...s.numbers]))
   const parts: Part[] = [
-    { text: `Tier list: ${list.title}\n\n${[...numbers].map(([n, i]) => `${n}: ${i.name} (${i.groups.join(', ')})`).join('\n')}` },
+    { text: `Tier list: ${list.title}${list.plan?.item_kind ? `. Every item is a ${list.plan.item_kind}.` : ''}\n\n${[...numbers].map(([n, i]) => `${n}: ${i.name} (${i.groups.join(', ')})`).join('\n')}` },
     ...sheets.map((s) => ({ inlineData: { mimeType: 'image/jpeg', data: s.data } })),
   ]
   try {

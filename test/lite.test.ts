@@ -144,3 +144,9 @@ test('tells the AI which choices the person made, and which wins when they disag
   assert.equal(JSON.parse(scopeText(list)).answers[0].by, 'person')
   assert.match(buildSystem(), /note wins, then what the person chose themselves/)
 })
+
+test('keeps namesakes out of photo searches', async () => {
+  const { topicWords } = await import('../lite/src/wiki.ts')
+  assert.deepEqual(topicWords('50 Dominican Foods', 'food', 'Dishes'), ['dominican', 'foods', 'food', 'dishes'])
+  assert.deepEqual(topicWords('The best indie games of all time', 'video game'), ['indie', 'games', 'video', 'game'])
+})

@@ -36,6 +36,8 @@ export type Plan = {
   estimated_items: number
   /** What the items are ("video game", "film"), to find their Wikipedia articles by name. */
   item_kind?: string
+  /** The Wikipedia language most likely to have the items when it isn't English. */
+  wiki_language?: string
   /** Tier rows the person asked for in the request, if not the usual ones. */
   tiers?: string[]
 }

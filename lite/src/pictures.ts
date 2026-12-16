@@ -4,7 +4,7 @@ import { getLists, getPic, putPic } from './store.ts'
 import type { LiteItem, LiteList } from './types.ts'
 import {
   apiFor, articleUrl, formPictures, formWords, leadImages, normalize, pageEntries, pageImages, pathKey, previewImage, searchArticles, searchPictures,
-  target, titleOf, withoutBrackets,
+  target, titleOf, withoutBrackets, commonsPictures, sameName, wikipediaIn,
   WIKIPEDIA, type Entry, type PageImage,
 } from './wiki.ts'
 
@@ -31,6 +31,10 @@ export type Sources = {
   pokemon?: boolean
   /** What the items are, as Wikipedia would say ("video game", "film"), to search Wikipedia by name. */
   kind?: string
+  /** The Wikipedia language most likely to have the items when it isn't English ("es" for Dominican food). */
+  lang?: string
+  /** Words that say what the list is about, to keep namesakes out of photo searches. */
+  topic?: string[]
 }
 
 /**
@@ -44,6 +48,8 @@ export async function findPictures(items: LiteItem[], where: Sources, signal: Ab
     if (src && !item.rejected.includes(src) && !candidates.get(item.id)!.includes(src)) candidates.get(item.id)!.push(src)
   }
   const missing = () => items.filter((i) => !candidates.get(i.id)!.length)
+  // The page each picture came from, when known, to tell which item a shared picture really shows.
+  const pageOf = new Map<string, string>()
 
   // A form ("Mega Charizard X") usually leads to its subject's page ("Charizard"), whose main picture shows
   // the plain one. Those are set aside to look for the form's own file on that page, and used only as a last resort.
@@ -52,7 +58,10 @@ export async function findPictures(items: LiteItem[], where: Sources, signal: Ab
   const fallback = new Map<string, string[]>()
   const take = (item: LiteItem, api: string, hit?: PageImage) => {
     if (!hit) return
-    if (!formWords(item.name, hit.page)) return add(item, hit.src)
+    if (!formWords(item.name, hit.page)) {
+      pageOf.set(hit.src, hit.page)
+      return add(item, hit.src)
+    }
     const key = `${item.id}|${api}|${hit.page}`
     if (tried.has(key)) return
     tried.add(key)
@@ -181,11 +190,68 @@ export async function findPictures(items: LiteItem[], where: Sources, signal: Ab
     for (const item of leads) add(item, found.get(bare.get(item.id)!))
   }
 
-  // 8. A picture address the AI gave. It's checked when downloaded, since a made-up address won't load.
+  // 8. The Wikipedia in the topic's own language, which has many local things English Wikipedia doesn't.
+  const local = where.lang && where.lang !== 'en' ? wikipediaIn(where.lang) : undefined
+  if (local && missing().length) {
+    const todo = missing()
+    progress(`Searching the ${where.lang} Wikipedia for ${todo.length} pictures`)
+    const titles = todo.map((i) => withoutBrackets(i.name).trim())
+    const noPicture = new Map<string, string>()
+    const exact = await pageImages(local, titles, signal, noPicture)
+    const localBare = new Map<string, string>()
+    todo.forEach((item, n) => {
+      take(item, local, exact.get(titles[n]!))
+      const page = noPicture.get(titles[n]!)
+      if (page && !formWords(item.name, page)) localBare.set(item.id, page)
+    })
+    const rest = missing().filter((i) => todo.includes(i) && !localBare.has(i.id))
+    if (rest.length) {
+      const found = await searchArticles(local, rest.map((i) => i.name), '', signal)
+      for (const item of rest) {
+        const hit = found.get(item.name)
+        if (hit?.src) take(item, local, { src: hit.src, page: hit.page, file: hit.file })
+        else if (hit && !formWords(item.name, hit.page)) localBare.set(item.id, hit.page)
+      }
+    }
+    const leadsHere = missing().filter((i) => localBare.has(i.id))
+    if (leadsHere.length) {
+      const found = await leadImages(local, leadsHere.map((i) => localBare.get(i.id)!), signal)
+      for (const item of leadsHere) add(item, found.get(localBare.get(item.id)!))
+    }
+    await settleForms()
+  }
+
+  // 9. Photos on Wikimedia Commons whose file name has every word of the item's name.
+  if (missing().length) {
+    const todo = missing()
+    progress(`Searching Wikimedia Commons for ${todo.length} pictures`)
+    const found = await commonsPictures(todo.map((i) => i.name), where.topic ?? [], signal)
+    for (const item of todo) add(item, found.get(item.name))
+  }
+
+  // 10. A picture address the AI gave. It's checked when downloaded, since a made-up address won't load.
   for (const item of items) add(item, item.hint)
 
-  // 9. Last resort for a form: its subject's picture, which is better than none.
+  // 11. Last resort for a form: its subject's picture, which is better than none.
   for (const item of items) for (const src of fallback.get(item.id) ?? []) add(item, src)
+
+  // The same picture first in line for different items shows at most one of them: often a broad article many
+  // names lead to ("Dominican cuisine"), or a list page's row with several dishes. It's kept only for an item its
+  // page is named after, and the others move on to their next picture.
+  const firsts = new Map<string, LiteItem[]>()
+  for (const item of items) {
+    const first = candidates.get(item.id)![0]
+    if (first) firsts.set(first, [...(firsts.get(first) ?? []), item])
+  }
+  for (const [src, sharing] of firsts) {
+    if (sharing.length < 2 || new Set(sharing.map((i) => normalize(i.name))).size < 2) continue
+    const page = pageOf.get(src)
+    for (const item of sharing) {
+      if (page && sameName(page, item.name)) continue
+      candidates.set(item.id, candidates.get(item.id)!.filter((c) => c !== src))
+      item.rejected.push(src)
+    }
+  }
 
   for (const item of items) {
     const found = candidates.get(item.id)!

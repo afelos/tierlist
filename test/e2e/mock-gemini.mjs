@@ -36,6 +36,20 @@ const INDIE = ['Hollow Knight', 'Celeste', 'Undertale', 'Stardew Valley', 'Hades
   'Vampire Survivors', 'Balatro', 'Among Us', 'Fall Guys', 'Subnautica', "Don't Starve", 'RimWorld', 'Factorio', 'Darkest Dungeon', 'Tunic', 'The Witness',
   'Superhot', 'Unpacking', 'Blasphemous', 'Noita', 'To the Moon', 'Stray', 'Pentiment', 'Hob']
 
+// Obscure for English Wikipedia: many have no article, or one that's about something broader. Wikipedia titles as an AI
+// tends to give them: some right, some guessed, some empty.
+const DOMINICAN = [
+  ['Mangú', 'Mangú (food)'], ['Sancocho', 'Sancocho'], ['La Bandera Dominicana', 'La bandera dominicana'], ['Mofongo', 'Mofongo'],
+  ['Chicharrón', 'Chicharrón'], ['Tostones', 'Tostones'], ['Habichuelas con dulce', 'Habichuelas con dulce'], ['Pastelón', 'Pastelón'],
+  ['Locrio', 'Locrio'], ['Moro de guandules', ''], ['Chivo guisado', ''], ['Pica pollo', ''], ['Yaniqueque', 'Johnnycake'], ['Quipe', 'Kibbeh'],
+  ['Pastelitos', ''], ['Chimichurri burger', ''], ['Yuca frita', ''], ['Majarete', 'Majarete'], ['Morir soñando', 'Morir soñando'],
+  ['Mamajuana', 'Mamajuana'], ['Concón', 'Concón'], ['Asopao', 'Asopao'], ['Domplines', ''], ['Bollitos de yuca', ''], ['Catibía', ''],
+  ['Casabe', 'Cassava bread'], ['Jalao', ''], ['Dulce de coco', ''], ['Bizcocho dominicano', 'Dominican cake'], ['Los tres golpes', ''],
+  ['Mondongo', 'Mondongo'], ['Salami frito', ''], ['Longaniza', 'Longaniza'], ['Maíz caqueao', ''], ['Chenchén', ''], ['Pescado con coco', ''],
+  ['Lambí guisado', ''], ['Pasteles en hoja', 'Pasteles'], ['Bacalao guisado', ''], ['Guanimos', ''], ['Arroz con leche', 'Rice pudding'],
+  ['Habichuelas guisadas', ''], ['Pan de agua', ''], ['Dulce de leche cortada', ''], ['Bacalaíto', 'Bacalaítos'], ['Tayota guisada', ''],
+]
+
 const send = (res, status, body) => {
   res.writeHead(status, {
     'content-type': 'application/json',
@@ -121,6 +135,13 @@ function script(kind, text) {
         tiers: /haven.?t played/i.test(text) ? ['S', 'A', 'B', 'C', 'D', 'F', "Haven't played"] : [],
       })
     }
+    if (/dominican/i.test(text)) {
+      return plan({
+        title: 'Dominican Foods', understanding: '50 traditional Dominican foods.', fan_wiki: '',
+        groups: [{ label: 'Dishes', included: true, note: '', sources: ['https://en.wikipedia.org/wiki/Dominican_Republic_cuisine'] }],
+        estimated_items: DOMINICAN.length, item_kind: 'food', wiki_language: 'es',
+      })
+    }
     if (/zombies/i.test(text)) {
       return plan({
         title: 'Call of Duty Zombies Maps', understanding: 'Every Zombies map.', fan_wiki: 'https://callofduty.fandom.com',
@@ -142,6 +163,7 @@ function script(kind, text) {
       if (group === 'Starters') return STARTERS.map((s) => ({ ...s, group, wiki: '' }))
       // Like a real answer: Wikipedia titles for some, plain (sometimes ambiguous) names for others.
       if (group === 'Indie games') return INDIE.map((name, i) => ({ name, group, article: '', wiki: i % 2 ? name : '' }))
+      if (group === 'Dishes') return DOMINICAN.map(([name, wiki]) => ({ name, group, article: '', wiki }))
       if (group === 'Maps') return ['Nacht der Untoten', 'Kino der Toten', 'Der Riese', 'Mob of the Dead', 'Origins', 'Shadows of Evil'].map((name) => ({ name, group, article: name, wiki: '' }))
       return PIXAR.map((name) => ({ name, group, article: '', wiki: PIXAR_WIKI[name] ?? name }))
     })
@@ -156,7 +178,7 @@ function script(kind, text) {
     }
     return answer(JSON.stringify({ items, note: '' }), 'STOP', read)
   }
-  if (kind === 'check') return answer(JSON.stringify({ wrong: /Pixar/.test(text) ? [3] : [] }))
+  if (kind === 'check') return answer(JSON.stringify({ wrong: /Pixar Feature/.test(text) ? [3] : [] }))
   if (kind === 'fix') {
     const change = requested(text)
     if (/working on it/i.test(change)) return answer(JSON.stringify({ reply: "Yes, I'm still working on it.", ...noChange }))

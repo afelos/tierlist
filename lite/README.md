@@ -47,7 +47,12 @@ Cloudflare Pages, a repo's `docs/` folder…).
 - Pictures don't use AI requests. They come from the item's own wiki page, a search of the topic's fan wikis by name,
   and Wikipedia: the item's article, then "Name (video game)"-style titles 50 at a time, then a search by name. When
   an article's top picture is a wide logo, Wikipedia doesn't offer it as the article's picture, so the app reads the
-  top of the article for it. Pictures already saved for another list on the same phone are reused.
+  top of the article for it. Then the Wikipedia in the topic's own language (Spanish for Dominican food), then
+  Wikimedia Commons photos whose file name has the item's name and whose category shares a word with the topic.
+  One picture is never kept for several different items. Pictures already saved for another list are reused.
+- Which Gemini model is used makes no difference to pictures: finding them uses no AI, only the final check does.
+- `node test/e2e/probe.mjs "prompt"` makes one list in Chrome against the stand-in AI and prints where each picture
+  came from, to look into picture problems (the prompt must match a scenario in `test/e2e/mock-gemini.mjs`).
 - Wikimedia allows a browser about 200 API requests a minute, 3 at a time. The app spaces its Wikipedia requests and
   waits out "too many requests" answers as the site asks, instead of treating them as "no picture".
 - Answers are streamed, so the screen shows the list being written ("Writing the list: 42 items so far"). The app only

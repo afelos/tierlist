@@ -142,7 +142,7 @@ export function articleUrl(wiki: string, title: string) {
 }
 
 /** Two names for the same thing: equal, or one inside the other and nearly as long. */
-function sameName(a: string, b: string) {
+export function sameName(a: string, b: string) {
   const x = normalize(a)
   const y = normalize(b)
   if (!x || !y) return false
@@ -252,8 +252,63 @@ export async function searchArticles(api: string, names: string[], kind = '', si
           prop: 'pageimages|pageprops', ppprop: 'disambiguation', piprop: 'thumbnail|name', pithumbsize: '320', pilicense: 'any',
         })}`, signal)
         const pages = (data.query?.pages ?? []).sort((a: any, b: any) => (a.index ?? 0) - (b.index ?? 0))
-        const page = pages.find((p: any) => p.pageprops?.disambiguation === undefined && !/^List of/i.test(p.title) && sameName(p.title, name))
+        // Wikipedia tells same-named articles apart in brackets, so the rest of the title must be the name exactly:
+        // "Celeste (video game)" is Celeste, but "Guan Chenchen" isn't Chenchén.
+        const page = pages.find((p: any) => p.pageprops?.disambiguation === undefined && !/^List of/i.test(p.title) && normalize(p.title) === normalize(name))
         if (page) found.set(name, { page: page.title, src: page.thumbnail?.source && absolute(page.thumbnail.source, api), file: page.pageimage })
+      } catch {
+        if (signal?.aborted) throw signal.reason
+      }
+    }
+  }))
+  return found
+}
+
+/** The API of a language edition of Wikipedia ("es" → Spanish). */
+export const wikipediaIn = (lang: string) => `https://${lang}.wikipedia.org/w/api.php`
+export const COMMONS = 'https://commons.wikimedia.org/w/api.php'
+
+/** Words that say nothing about a list's topic. */
+const GENERIC = new Set(['the', 'of', 'and', 'in', 'from', 'with', 'for', 'a', 'an', 'all', 'every', 'best', 'top', 'greatest', 'most', 'my',
+  'favorite', 'favourite', 'popular', 'classic', 'time', 'times', 'ever', 'list', 'tier', 'ranking', 'ranked', 'their', 'and', 'or', 'de', 'la', 'el', 'los', 'las'])
+
+/** The words that say what a list is about, from its title, groups and kind of item. */
+export const topicWords = (...texts: (string | undefined)[]) =>
+  [...new Set(texts.flatMap((t) => words(t ?? '')).filter((w) => w.length > 2 && !GENERIC.has(w) && !/^\d+$/.test(w)))]
+
+/**
+ * Photos on Wikimedia Commons, the free library behind Wikipedia, by item name. A file only counts if its name has
+ * every word of the item's name and, when the topic is known, one of its categories shares a word with the topic
+ * ("Cuisine of the Dominican Republic" for Dominican food). That keeps out a namesake: an athlete called Chenchén.
+ * One request per item.
+ */
+export async function commonsPictures(names: string[], topic: string[], signal?: AbortSignal) {
+  const found = new Map<string, string>()
+  const todo = names.slice(0, 80)
+  let next = 0
+  await Promise.all(Array.from({ length: Math.min(3, todo.length) }, async () => {
+    while (next < todo.length) {
+      const name = todo[next++]!
+      const own = words(withoutBrackets(name))
+      if (!own.length) continue
+      try {
+        const data = await getJson(`${COMMONS}?${query({
+          action: 'query', generator: 'search', gsrnamespace: '6', gsrsearch: withoutBrackets(name).trim(), gsrlimit: '10',
+          prop: 'imageinfo|categories', iiprop: 'url', iiurlwidth: '320', clshow: '!hidden', cllimit: 'max',
+        })}`, signal)
+        const pages = (data.query?.pages ?? []).sort((a: any, b: any) => (a.index ?? 0) - (b.index ?? 0))
+        const page = pages.find((p: any) => {
+          const title = String(p.title).replace(/^File:/, '')
+          if (!/\.(jpe?g|png|webp)$/i.test(title) || FURNITURE.test(title)) return false
+          const tokens = words(title.replace(/\.[a-z]+$/i, ''))
+          if (!own.every((w) => tokens.some((t) => like(t, w)))) return false
+          if (!topic.length) return true
+          const filed = (p.categories ?? []).flatMap((c: any) => words(String(c.title).replace(/^Category:/, '')))
+          return topic.some((w) => filed.some((t: string) => like(t, w)))
+        })
+        const info = page?.imageinfo?.[0]
+        const src = info && absolute(info.thumburl ?? info.url, COMMONS)
+        if (src) found.set(name, src)
       } catch {
         if (signal?.aborted) throw signal.reason
       }
