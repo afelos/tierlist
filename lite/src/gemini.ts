@@ -155,7 +155,8 @@ export async function ask<T>(request: Ask): Promise<Answer<T>> {
   if (!models.length) throw new AIError('key', "This key can't use any of the free Gemini models.")
 
   let lastQuota = false
-  for (const model of models) {
+  let said: string | undefined
+  for (const [n, model] of models.entries()) {
     // A model with no free requests at all is skipped for good; one that ran out today, until the reset.
     if (!chosen && (localStorage.getItem(exhaustedKey(model)) || localStorage.getItem(`nofree:${model}`))) {
       lastQuota = true
@@ -166,8 +167,14 @@ export async function ask<T>(request: Ask): Promise<Answer<T>> {
     } catch (error) {
       if (!(error instanceof Skip)) throw error
       lastQuota ||= error.quota
+      said = error.said ?? said
       if (error.quota) localStorage.setItem(exhaustedKey(model), '1')
+      const next = models.slice(n + 1).find((m) => !localStorage.getItem(exhaustedKey(m)) && !localStorage.getItem(`nofree:${m}`))
+      if (next && !chosen) request.onWait?.(`Trying another free model (${next})`)
     }
+  }
+  if (said) {
+    throw new AIError('other', `Google's AI isn't answering properly right now (${said}). Try again in a few minutes.`)
   }
   if (lastQuota) {
     const reset = resetTime()
@@ -182,10 +189,18 @@ type Quirks = { noThinking?: boolean; noSchema?: boolean; noSchemaWithTools?: bo
 /** This model can't answer now; try the next one. */
 class Skip extends Error {
   quota: boolean
-  constructor(quota: boolean) {
+  /** What Google said, for the message if every model fails. */
+  said?: string
+  constructor(quota: boolean, said?: string) {
     super('skip')
     this.quota = quota
+    this.said = said
   }
+}
+
+const firstSentence = (text: string) => {
+  const sentence = text.match(/^.*?[.!?](\s|$)/)?.[0].trim() ?? text
+  return sentence.length > 90 ? `${sentence.slice(0, 87)}…` : sentence
 }
 
 async function askModel<T>(model: string, request: Ask): Promise<Answer<T>> {
@@ -236,9 +251,14 @@ async function askModel<T>(model: string, request: Ask): Promise<Answer<T>> {
       continue
     }
     if (status >= 500) {
-      if (++busy > 2) throw new Skip(false)
-      request.onWait?.('The AI is busy, retrying')
-      await sleep(4000 * busy, request.signal)
+      // Google's own trouble (overloaded, or an internal error). Waits grow, as Google advises; reading web pages
+      // is a common cause of internal errors, so the second retry goes without it.
+      const said = `${status}${f.message ? `: ${firstSentence(f.message)}` : ''}`
+      if (++busy > 2) throw new Skip(false, said)
+      if (busy === 2 && tools) tools = false
+      const wait = busy === 1 ? 5 : 15
+      request.onWait?.(`Google's AI had a problem (${said}). Trying again in ${wait}s, ${busy} of 2${tools ? '' : ', without reading pages'}`)
+      await sleep(wait * 1000, request.signal)
       continue
     }
     if (status === 400 && thinking && /think/i.test(f.message)) {
