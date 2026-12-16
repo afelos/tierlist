@@ -1,9 +1,19 @@
 # Tier List Maker
 
-A private PWA: describe what you want to rank, confirm what the AI understood, and it researches the items and their
-pictures. Rank them in slides, fix the template by telling it what's wrong, and share the result as images.
+Describe what you want to rank, confirm what the AI understood, and it lists the items and finds their pictures. Rank
+them in slides, fix the template by telling it what's wrong, and share it by link.
 
-## Run it
+**The version in use is the free phone app in [`lite/`](lite/README.md), live at https://afelos.github.io/tierlist/.**
+It runs entirely in the browser on Gemini's free tier: each person adds their own free Gemini key in Settings, which
+stays in that browser and is only sent to Google. There is no server, no account and no cost. See
+[lite/README.md](lite/README.md) for setup, limits and tests.
+
+## Older server version (not in use)
+
+The rest of this page is about the first version (`server/`, `src/`): a Node server on the Claude API for invited
+friends. It was never put online and needs an Anthropic API key that this project doesn't have. It's kept for reference.
+
+### Run it
 
 Needs Node 22.18 or newer.
 
@@ -19,7 +29,7 @@ Open the link that `invite` printed. More friends can be invited from **Friends*
 
 For development, run `npm run dev:server` and `npm run dev:web`. `npm test` runs the tests.
 
-## The API key
+### The API key
 
 A Claude subscription login must not be used to serve other people. Max, Ultra and Team plans include monthly API
 credits instead:
@@ -34,7 +44,7 @@ The app has its own limits too: `MONTHLY_LIMIT` for everyone, `FRIEND_MONTHLY_LI
 and `JOB_LIMIT` per generation or fix. They are estimates from token usage and can overshoot by one request, so the
 Console limit is the hard one.
 
-## Putting it online
+### Putting it online
 
 It is one Node process plus a data folder, so it needs a host with a persistent disk (not serverless) and HTTPS.
 
@@ -46,7 +56,7 @@ docker exec <container> node server/invite.ts "Your name" --admin
 
 Set `PUBLIC_URL` to the HTTPS address. Back up the data folder: it has the database and the pictures.
 
-## How it works
+### How it works
 
 | File | What it does |
 | --- | --- |
@@ -59,7 +69,7 @@ Set `PUBLIC_URL` to the HTTPS address. Back up the data folder: it has the datab
 | `server/ai.ts` | The Claude API adapter. |
 | `src/` | The PWA. |
 
-## Limits to know about
+### Limits to know about
 
 - Sites that block bots are skipped, never bypassed.
 - Pictures belong to their owners. Keep this private; a public version needs credits and a takedown process.
