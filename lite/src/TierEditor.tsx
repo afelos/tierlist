@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { DEFAULT_TIERS, type Tier } from '../../shared/types.ts'
 import { Dialog } from '../../src/Dialog.tsx'
 import { setTiers } from './build.ts'
+import { restyle, stylesFor } from './tierStyles.ts'
 import type { LiteList } from './types.ts'
 
 const NEW_COLORS = ['#f783ac', '#63e6be', '#e599f7', '#ced4da', '#ffc078', '#a9e34b', ...DEFAULT_TIERS.map((t) => t.color)]
@@ -41,7 +42,16 @@ export function TierEditor({ list, onClose }: { list: LiteList; onClose: () => v
         </div>
         <div className="inline">
           <button disabled={tiers.length >= 12} onClick={add}>Add a tier</button>
-          <button className="quiet" onClick={() => setLocal(DEFAULT_TIERS)}>Back to S–F</button>
+        </div>
+        <div className="stack tight">
+          <span className="muted small">Rename them all, keeping what's ranked in each row:</span>
+          <div className="chips">
+            {stylesFor(list.plan).map((style) => (
+              <button key={style.id} className="chip" onClick={() => setLocal(restyle(tiers, style.labels))}>
+                {style.id === 'topic' ? `★ ${style.name}` : style.name}
+              </button>
+            ))}
+          </div>
         </div>
         <p className="muted small">Things ranked in a deleted tier go back to the unranked tray. Undo is in "Fix it".</p>
         <button className="primary" onClick={save}>Save tiers</button>

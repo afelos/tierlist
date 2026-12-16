@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { createList } from './build.ts'
+import { Sign } from './Fun.tsx'
 import { usePictures } from './hooks.ts'
 import { importShared, readFile } from './share.ts'
 import { describeStats, todayLine } from './stats.ts'
@@ -44,12 +45,12 @@ export function Home() {
   return (
     <main className="page stack">
       <header className="bar">
-        <strong>Tier Lists</strong>
         <span className="grow" />
         <a className="button quiet" href="#/settings">Settings</a>
       </header>
+      <Sign />
 
-      <form className="stack" onSubmit={create}>
+      <form className="stack paper" onSubmit={create}>
         <h1>What are we ranking?</h1>
         {!hasKey && (
           <p className="notice">
@@ -69,7 +70,7 @@ export function Home() {
             <button type="button" className="chip" key={example} onClick={() => setPrompt(example)}>{example}</button>
           ))}
         </div>
-        <button className="primary" disabled={!prompt.trim() || busy || !hasKey}>Make template</button>
+        <button className="primary" disabled={!prompt.trim() || busy || !hasKey}>Make the list</button>
         {hasKey && <p className="muted small">{todayLine()}</p>}
         {error && <p className="error">{error}</p>}
       </form>

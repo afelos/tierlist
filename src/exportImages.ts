@@ -10,7 +10,9 @@ const LABEL = 130
 const HEADER = 110
 const FOOTER = 50
 const GAP = 6
-const FONT = 'system-ui, sans-serif'
+const FONT = "'Nunito Variable', system-ui, sans-serif"
+const DISPLAY = "'Lilita One', system-ui, sans-serif"
+const INK = '#2a1f3d'
 const SPACE = HEIGHT - HEADER - FOOTER
 
 type Part = { tier: Tier; items: Entry[]; lines: number }
@@ -53,6 +55,17 @@ function fit(ctx: CanvasRenderingContext2D, text: string, width: number) {
   return `${cut}…`
 }
 
+/** A tier's name on as many lines as its words need. */
+function labelLines(ctx: CanvasRenderingContext2D, label: string, width: number) {
+  const lines: string[] = []
+  for (const word of label.split(/\s+/)) {
+    const last = lines.at(-1)
+    if (last && ctx.measureText(`${last} ${word}`).width <= width) lines[lines.length - 1] = `${last} ${word}`
+    else lines.push(word)
+  }
+  return lines.map((line) => fit(ctx, line, width))
+}
+
 export async function renderImages<T extends Entry>(
   t: BoardList<T> & { title: string },
   rows: Rows,
@@ -76,6 +89,8 @@ export async function renderImages<T extends Entry>(
     }
   }))
 
+  // The look's fonts, if the app has them; otherwise the system's.
+  await Promise.all([`52px ${DISPLAY}`, `800 14px ${FONT}`].map((f) => document.fonts?.load(f).catch(() => undefined)))
   const { columns, cell, pages } = layout(ranked)
   const files: File[] = []
   for (const [number, parts] of pages.entries()) {
@@ -83,47 +98,81 @@ export async function renderImages<T extends Entry>(
     canvas.width = WIDTH
     canvas.height = HEIGHT
     const ctx = canvas.getContext('2d')!
-    ctx.fillStyle = '#17181c'
+    // Paper cut-outs on a sky, like the app.
+    const sky = ctx.createLinearGradient(0, 0, 0, HEIGHT)
+    sky.addColorStop(0, '#8ed1fc')
+    sky.addColorStop(1, '#f3e7cf')
+    ctx.fillStyle = sky
     ctx.fillRect(0, 0, WIDTH, HEIGHT)
-    ctx.fillStyle = '#f4f4f5'
-    ctx.font = `800 46px ${FONT}`
-    ctx.fillText(fit(ctx, t.title, WIDTH - PAD * 2), PAD, 70)
+    ctx.lineJoin = 'round'
+    ctx.font = `50px ${DISPLAY}`
+    const title = fit(ctx, t.title, WIDTH - PAD * 2 - 10)
+    ctx.lineWidth = 8
+    ctx.strokeStyle = INK
+    ctx.fillStyle = INK
+    ctx.fillText(title, PAD + 4, 78)
+    ctx.strokeText(title, PAD + 2, 72)
+    ctx.fillStyle = '#ffcf3f'
+    ctx.fillText(title, PAD + 2, 72)
 
     let y = HEADER
     for (const { tier, items, lines } of parts) {
       const height = lines * cell
-      ctx.fillStyle = '#23252b'
-      ctx.fillRect(PAD, y, WIDTH - PAD * 2, height)
+      ctx.fillStyle = 'rgb(42 31 61 / 0.2)'
+      ctx.beginPath()
+      ctx.roundRect(PAD + 4, y + 5, WIDTH - PAD * 2, height, 16)
+      ctx.fill()
+      ctx.fillStyle = '#fffaf0'
+      ctx.beginPath()
+      ctx.roundRect(PAD, y, WIDTH - PAD * 2, height, 16)
+      ctx.fill()
       ctx.fillStyle = tier.color
-      ctx.fillRect(PAD, y, LABEL, height)
-      ctx.fillStyle = '#17181c'
+      ctx.beginPath()
+      ctx.roundRect(PAD, y, LABEL, height, [16, 0, 0, 16])
+      ctx.fill()
+      ctx.lineWidth = 3
+      ctx.strokeStyle = INK
+      ctx.beginPath()
+      ctx.roundRect(PAD, y, WIDTH - PAD * 2, height, 16)
+      ctx.moveTo(PAD + LABEL, y)
+      ctx.lineTo(PAD + LABEL, y + height)
+      ctx.stroke()
+
+      ctx.fillStyle = INK
       ctx.textAlign = 'center'
-      ctx.font = `800 ${tier.label.length > 3 ? 22 : 52}px ${FONT}`
-      ctx.fillText(fit(ctx, tier.label, LABEL - 10), PAD + LABEL / 2, y + height / 2 + (tier.label.length > 3 ? 8 : 18))
+      const size = tier.label.length > 3 ? 26 : 56
+      ctx.font = `${size}px ${DISPLAY}`
+      const words = labelLines(ctx, tier.label, LABEL - 14).slice(0, Math.max(1, Math.floor(height / (size * 1.05))))
+      words.forEach((line, i) => ctx.fillText(line, PAD + LABEL / 2, y + height / 2 + size * 0.36 + (i - (words.length - 1) / 2) * size * 1.05))
 
       for (const [i, item] of items.entries()) {
         const x = PAD + LABEL + GAP + (i % columns) * cell
         const top = y + Math.floor(i / columns) * cell
         const picture = pictures.get(item.id)
-        ctx.fillStyle = '#e9e9ec'
-        ctx.fillRect(x + 2, top + 2, cell - 4, cell - 4)
+        ctx.fillStyle = '#fff'
+        ctx.strokeStyle = INK
+        ctx.lineWidth = 2
+        ctx.beginPath()
+        ctx.roundRect(x + 3, top + 3, cell - 6, cell - 6, 10)
+        ctx.fill()
+        ctx.stroke()
         if (picture) {
-          const area = cell - 28
-          const scale = Math.min((cell - 12) / picture.width, area / picture.height)
+          const area = cell - 30
+          const scale = Math.min((cell - 14) / picture.width, area / picture.height)
           const w = picture.width * scale
           const h = picture.height * scale
-          ctx.drawImage(picture, x + (cell - w) / 2, top + 5 + (area - h) / 2, w, h)
+          ctx.drawImage(picture, x + (cell - w) / 2, top + 7 + (area - h) / 2, w, h)
         }
-        ctx.fillStyle = '#17181c'
-        ctx.font = `600 14px ${FONT}`
-        ctx.fillText(fit(ctx, item.name, cell - 10), x + cell / 2, picture ? top + cell - 8 : top + cell / 2)
+        ctx.fillStyle = INK
+        ctx.font = `800 14px ${FONT}`
+        ctx.fillText(fit(ctx, item.name, cell - 14), x + cell / 2, picture ? top + cell - 10 : top + cell / 2)
       }
       ctx.textAlign = 'left'
       y += height + GAP
     }
 
-    ctx.fillStyle = '#9a9da6'
-    ctx.font = `22px ${FONT}`
+    ctx.fillStyle = '#6e6280'
+    ctx.font = `700 22px ${FONT}`
     const credit = [by && `Ranked by ${by}`, pages.length > 1 && `${number + 1} of ${pages.length}`].filter(Boolean).join('  ·  ')
     ctx.fillText(credit, PAD, HEIGHT - 18)
 

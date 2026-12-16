@@ -1,4 +1,4 @@
-# Tier Lists (lite)
+# Glitz Pit (lite)
 
 The free version: a web app that runs entirely on the phone. No server, no hosting bill, no AI bill.
 
@@ -59,6 +59,10 @@ Cloudflare Pages, a repo's `docs/` folder…).
   gives up on a request when Google sends nothing for 2½ minutes before the answer starts, or 90 seconds during it.
   Then it tries again without reading web pages (Google's page reader can get stuck on a site), then on the next model.
 - Extra tier rows asked for in the request ("a row for games I haven't played") are set up from the start.
+- Tier names come in styles, picked on the confirm screen or later under "Tiers": Classic S to F, Glitz Pit,
+  Cradle, Hades boons, Fantasy Life, Stormlight (`tierStyles.ts`), plus one the AI themes on the topic when it plans
+  the list (its own ranks when the topic has them, like Hollow Knight's Radiant / Ascended / Attuned). The last style
+  picked is offered first next time. Renaming under "Tiers" keeps what's ranked in each row.
 - Forms and versions ("Mega Charizard X", "Alolan Raichu") usually lead to their subject's wiki page; the app then
   looks for the form's own file on that page instead of using the page's main picture. Pokémon lists get official
   artwork from PokeAPI first (`pokemon.ts`), since Bulbapedia turns browsers' requests away.
@@ -76,6 +80,10 @@ undo), `prompts.ts`, `pictures.ts` (finding, saving and checking pictures), `wik
 page previews, list pages), `share.ts` (links and files), `store.ts` (IndexedDB and settings). The board, slides and
 ranking images are shared with the full app (`src/BoardView.tsx`, `src/exportImages.ts`, `shared/`).
 
+The look is papercraft (`paper.css`, `Fun.tsx` for the sign, the flipping star and the confetti), with the fonts
+Lilita One and Nunito bundled from `@fontsource`, so it works offline and asks no font server. The icons are drawn
+from the same sign by `node scripts/lite-icons.mjs`.
+
 Develop with `npm run lite:dev`; build with `npm run lite:build`.
 
 ## Tests
@@ -83,3 +91,4 @@ Develop with `npm run lite:dev`; build with `npm run lite:build`.
 `npm test` runs the unit tests. `npm run lite:e2e` builds the app and drives it in Chrome at phone size against a
 stand-in Gemini (`test/e2e/mock-gemini.mjs`) and the real wikis: making lists, pictures, ranking, fixing, sharing,
 Google's errors and limits. Set `CHROME` if Chrome isn't at `/usr/bin/google-chrome`. Screenshots go to `test/e2e/shots/`.
+`node test/e2e/screens.mjs [wide]` (after a build) only takes screenshots of each screen, for checking the look.

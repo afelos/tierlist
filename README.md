@@ -1,6 +1,6 @@
-# Tier List Maker
+# Glitz Pit
 
-Describe what you want to rank, confirm what the AI understood, and it lists the items and finds their pictures. Rank
+A tier list maker. Describe what you want to rank, confirm what the AI understood, and it lists the items and finds their pictures. Rank
 them in slides, fix the template by telling it what's wrong, and share it by link.
 
 **The version in use is the free phone app in [`lite/`](lite/README.md), live at https://afelos.github.io/tierlist/.**

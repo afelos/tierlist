@@ -52,7 +52,7 @@ const listItems = () => page.evaluate(() => new Promise((resolve) => {
 async function makeList(prompt) {
   await page.goto(APP, { waitUntil: 'networkidle0' })
   await page.type('textarea', prompt)
-  await clickText('Make template')
+  await clickText('Make the list')
   await waitText('Did I get this right?')
 }
 const lastChange = () => page.evaluate(() => [...document.querySelectorAll('dialog .changes')].at(-1)?.textContent)
@@ -272,7 +272,11 @@ try {
   const countRefusals = (r) => { if (/wikipedia\.org|wikimedia\.org/.test(r.url()) && r.status() === 429) refused++ }
   page.on('response', countRefusals)
   await makeList("The best indie games of all time, with an extra row for games I haven't played")
-  check('confirm screen shows the tiers asked for', await page.evaluate(() => document.body.innerText.includes("Tiers: S · A · B · C · D · F · Haven't played")))
+  const tierPreview = () => page.evaluate(() => [...document.querySelectorAll('.tier-preview span')].map((s) => s.textContent).join())
+  check('confirm screen shows the tiers asked for', (await tierPreview()) === "S,A,B,C,D,F,Haven't played")
+  await clickText('Glitz Pit', 'button.chip')
+  check('another tier style keeps the extra row', (await tierPreview()) === "Champion,Main Event,Major League,Minor League,Rookie,Booed Off,Haven't played")
+  await clickText('Classic', 'button.chip')
   const t3 = Date.now()
   await clickText('Looks right')
   await page.waitForSelector('.board', { timeout: 400000 })

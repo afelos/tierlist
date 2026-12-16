@@ -150,3 +150,18 @@ test('keeps namesakes out of photo searches', async () => {
   assert.deepEqual(topicWords('50 Dominican Foods', 'food', 'Dishes'), ['dominican', 'foods', 'food', 'dishes'])
   assert.deepEqual(topicWords('The best indie games of all time', 'video game'), ['indie', 'games', 'video', 'game'])
 })
+
+test('tier styles: extra rows asked for survive, and restyling keeps what is ranked', async () => {
+  const { STYLES, labelsOf, restyle, stylesFor } = await import('../lite/src/tierStyles.ts')
+  const glitz = STYLES.find((s) => s.id === 'glitz')!
+  assert.deepEqual(labelsOf(glitz, ['S', 'A', 'B', 'C', 'D', 'F', "Haven't played"]).slice(-2), ['Booed Off', "Haven't played"])
+  assert.deepEqual(labelsOf(glitz, ['Masterpiece', 'Great']), glitz.labels)
+  const tiers = [{ id: 's', label: 'S', color: '#f00' }, { id: 'a', label: 'A', color: '#0f0' }]
+  const renamed = restyle(tiers, ['Legendary', 'Heroic', 'Epic'])
+  assert.deepEqual(renamed.map((t) => [t.id, t.label]).slice(0, 2), [['s', 'Legendary'], ['a', 'Heroic']])
+  assert.equal(renamed[0]!.color, '#f00')
+  assert.equal(renamed.length, 3)
+  const plan = { tier_theme: { name: 'Hollow Knight', tiers: ['Radiant', 'Ascended', 'Attuned'] } } as never
+  assert.equal(stylesFor(plan)[0]!.name, 'Hollow Knight')
+  assert.equal(stylesFor(undefined)[0]!.id, 'classic')
+})

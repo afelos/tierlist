@@ -1,5 +1,5 @@
 // The whole app works offline once opened: its files come from this cache, and lists and pictures live in IndexedDB.
-const SHELL = 'lite-shell-v1'
+const SHELL = 'lite-shell-v2'
 const scope = new URL(self.registration.scope)
 
 self.addEventListener('install', (event) => {

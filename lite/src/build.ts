@@ -8,6 +8,7 @@ import {
 } from './prompts.ts'
 import { getList, newId, saveList } from './store.ts'
 import type { Confirmation, LiteItem, LiteList, Plan } from './types.ts'
+import { PALETTE } from './tierStyles.ts'
 import { articleUrl, normalize, searchWikipedia, topicWords } from './wiki.ts'
 
 // Work runs in the open app. Leaving a list doesn't stop it; closing the app does, and it continues on reopening.
@@ -117,6 +118,7 @@ export function plan(id: string, note?: string) {
         item_kind: String(value.item_kind ?? '').trim().slice(0, 40) || undefined,
         wiki_language: /^[a-z]{2,3}$/.test(String(value.wiki_language ?? '')) ? String(value.wiki_language) : undefined,
         tiers: (Array.isArray(value.tiers) ? value.tiers : []).map((t) => String(t).trim().slice(0, 24)).filter(Boolean).slice(0, 12),
+        tier_theme: themeOf(value.tier_theme),
       }
       if (!planned.groups.length) {
         planned.groups.push({ id: 'g1', label: planned.title.slice(0, 28), included: true, note: '', sources: [] })
@@ -129,11 +131,20 @@ export function plan(id: string, note?: string) {
   })
 }
 
-export async function confirm(id: string, confirmation: Confirmation) {
+/** The AI's tier names for the topic, if it gave usable ones. */
+function themeOf(theme: unknown): Plan['tier_theme'] {
+  const t = theme as { name?: unknown; tiers?: unknown } | undefined
+  const tiers = (Array.isArray(t?.tiers) ? t.tiers : []).map((l) => String(l).trim().slice(0, 24)).filter(Boolean)
+  return tiers.length >= 2 ? { name: String(t?.name ?? '').trim().slice(0, 24), tiers: [...new Set(tiers)].slice(0, 12) } : undefined
+}
+
+/** Starts making the list. `tiers` are the tier names picked on the confirm screen. */
+export async function confirm(id: string, confirmation: Confirmation, tierLabels?: string[]) {
   const list = await load(id)
   const groups = list.plan!.groups.filter((g) => confirmation.included.includes(g.id)).map((g) => g.label)
-  // Tiers asked for in the request ("a row for games I haven't played").
-  const tiers = list.plan!.tiers?.length ? tiersFrom(list.plan!.tiers, DEFAULT_TIERS) : list.tiers
+  // The picked names, or the tiers asked for in the request ("a row for games I haven't played").
+  const labels = tierLabels?.length ? tierLabels : list.plan!.tiers
+  const tiers = labels?.length ? tiersFrom(labels, DEFAULT_TIERS) : list.tiers
   await saveList({ ...list, confirmation, groups, tiers, status: 'building', done: [], items: [], nextItem: 1, error: undefined })
   void build(id)
 }
@@ -392,10 +403,8 @@ export async function edit(id: string, change: (list: LiteList) => void | Promis
   return saveList(list)
 }
 
-const EXTRA_COLORS = ['#f783ac', '#63e6be', '#e599f7', '#ced4da', '#ffc078', '#a9e34b']
-
 function tiersFrom(labels: string[], old: Tier[]): Tier[] {
-  const palette = [...DEFAULT_TIERS.map((t) => t.color), ...EXTRA_COLORS]
+  const palette = PALETTE
   return labels.slice(0, 12).map((label, i) => {
     const same = old.find((t) => t.label === label)
     return same ?? { id: `t${Date.now().toString(36)}${i}`, label: label.slice(0, 24), color: old[i]?.color ?? palette[i % palette.length]! }

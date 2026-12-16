@@ -20,6 +20,7 @@ export const planSchema = obj({
   item_kind: str,
   wiki_language: str,
   tiers: list(str),
+  tier_theme: obj({ name: str, tiers: list(str) }),
 })
 
 export const planSystem = () => `You interpret requests for a tier list app that one person uses for fun. Today is ${today()}.
@@ -36,6 +37,7 @@ The person types what they want to rank. Work out what they mean so they can con
 - wiki_language: the code of the Wikipedia language edition most likely to have articles about these items when it isn't English (for example "es" for Dominican food, "ja" for Japanese idols), otherwise "".
 - item_kind: what each item is, in one to three words, the way Wikipedia tells same-named articles apart (for example "video game", "film", "album", "character"), or "" if the items are of mixed kinds.
 - tiers: the tier rows from top to bottom, only if the person asks for different or extra rows (for example a row for games they haven't played: "S", "A", "B", "C", "D", "F", "Haven't played"). Keep the usual S to F rows unless they ask otherwise. Otherwise an empty list.
+- tier_theme: tier names in the spirit of the topic, offered as a fun alternative to S to F. tiers: 4 to 7 names from best to worst, each at most 14 characters. Use ranks, levels or titles the topic's own world has when it has them (for Hollow Knight bosses: "Radiant", "Ascended", "Attuned"…); otherwise playful names a fan of the topic would enjoy. name: where they come from, at most 20 characters (for example "Hollow Knight"). Nothing mean about real people.
 - Reply in the language the person wrote in.`
 
 export const itemsSchema = obj({

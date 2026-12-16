@@ -1,9 +1,10 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { BoardView } from '../../src/BoardView.tsx'
 import { ExportDialog } from '../../src/ExportDialog.tsx'
 import { build, finishEarly, plan, stop } from './build.ts'
 import { Confirm } from './Confirm.tsx'
 import { FixPanel } from './FixPanel.tsx'
+import { Confetti, StarSpinner } from './Fun.tsx'
 import { useBoard, useJob, useList, usePictures } from './hooks.ts'
 import { ItemSheet } from './ItemSheet.tsx'
 import { ShareDialog } from './ShareDialog.tsx'
@@ -19,6 +20,13 @@ export function ListScreen({ id }: { id: string }) {
   const [sharing, setSharing] = useState<'menu' | 'ranking'>()
   const [details, setDetails] = useState<string>()
   const [editingTiers, setEditingTiers] = useState(false)
+  const [celebrate, setCelebrate] = useState(false)
+  // Confetti when a list being made here is done.
+  const was = useRef(list?.status)
+  useEffect(() => {
+    if (was.current === 'building' && list?.status === 'ready') setCelebrate(true)
+    was.current = list?.status
+  }, [list?.status])
 
   if (list === null) {
     return (
@@ -63,7 +71,7 @@ export function ListScreen({ id }: { id: string }) {
 
       {working && job && (
         <div className="page stack progress" role="status">
-          <div className="spinner" />
+          <StarSpinner />
           <h2>{job.step}…</h2>
           {list.items.length > 0 && <p>{list.items.length} items so far</p>}
           <ul className="muted small log">
@@ -129,6 +137,7 @@ export function ListScreen({ id }: { id: string }) {
       {list && fix !== undefined && (
         <FixPanel key={fix} list={list} busy={!!job} step={job?.step} draft={fix} onClose={() => setFix(undefined)} onDelete={remove} />
       )}
+      {celebrate && <Confetti />}
       {list && editingTiers && <TierEditor list={list} onClose={() => setEditingTiers(false)} />}
       {list && sharing === 'menu' && <ShareDialog list={list} onRanking={() => setSharing('ranking')} onClose={() => setSharing(undefined)} />}
       {list && sharing === 'ranking' && (

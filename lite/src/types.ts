@@ -40,6 +40,8 @@ export type Plan = {
   wiki_language?: string
   /** Tier rows the person asked for in the request, if not the usual ones. */
   tiers?: string[]
+  /** Tier names from the topic's own world ("Radiant", "Ascended"…), offered beside the usual S to F. */
+  tier_theme?: { name: string; tiers: string[] }
 }
 
 export type Confirmation = { included: string[]; answers: Record<string, string>; note: string }

@@ -153,6 +153,7 @@ function script(kind, text) {
       groups: [{ label: 'Pixar films', included: true, note: '', sources: ['https://en.wikipedia.org/wiki/List_of_Pixar_films'] }],
       questions: [{ question: 'Include short films?', options: ['No, features only', 'Yes, shorts too'], recommended: 'No, features only' }],
       estimated_items: 29, item_kind: 'film',
+      tier_theme: { name: 'Pixar', tiers: ['To Infinity', 'Luxo Lamp', 'Toy Box', 'Yard Sale', 'Junkyard'] },
     })
   }
   if (kind === 'build') {

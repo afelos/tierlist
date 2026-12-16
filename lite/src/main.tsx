@@ -1,8 +1,11 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
+import '@fontsource/lilita-one/latin.css'
+import '@fontsource-variable/nunito/index.css'
 import '../../src/styles.css'
 import { App } from './App.tsx'
 import './lite.css'
+import './paper.css'
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
