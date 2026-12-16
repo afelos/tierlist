@@ -209,18 +209,42 @@ try {
   await waitText("Yes, I'm still working on it.", 60000)
   await fixDone()
   check('a reply that changes nothing says so', (await lastChange()) === 'Nothing was changed.', await lastChange())
-  await control({ serverErrors: 1 })
+  // Google's server errors. Steps can flash by, so every one shown in the chat is recorded.
+  await page.evaluate(() => {
+    localStorage.setItem('test:wait-scale', '0.1')
+    window.fixSteps = []
+    new MutationObserver(() => {
+      const step = document.querySelector('dialog .working-line')?.textContent
+      if (step && window.fixSteps.at(-1) !== step) window.fixSteps.push(step)
+    }).observe(document.body, { subtree: true, childList: true, characterData: true })
+  })
+  const fixSteps = () => page.evaluate(() => window.fixSteps.join(' / '))
+  const clearBusy = () => page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith('busy:')).forEach((k) => localStorage.removeItem(k)))
+
+  await control({ serverErrors: 1, serverErrorStatus: 503 })
+  let t5 = Date.now()
   await askFix('Are you working on it?')
-  await page.waitForFunction(() => /Google's AI had a problem \(503: The model is overloaded\.\)\. Trying again in 5s, 1 of 2/.test(document.querySelector('dialog .working-line')?.textContent ?? ''), { timeout: 15000 })
-  check('a server error shows what Google said and that it is retrying', true)
   await fixDone()
-  check('one server error is retried and the fix still goes through', ((await lastReply()) ?? '').includes("I'm still working on it"))
-  await control({ serverErrors: 99 })
+  check('high demand on one model switches to another at once', /gemini-4-hydrogen is overloaded\. Trying another free model \(gemini-3\.8-flash\)/.test(await fixSteps()), await fixSteps())
+  check('and the fix goes through', ((await lastReply()) ?? '').includes("I'm still working on it") && (await since(t5)).map((c) => c.model).join() === 'gemini-4-hydrogen,gemini-3.8-flash')
+  t5 = Date.now()
   await askFix('Are you working on it?')
-  await page.waitForFunction(() => /Trying another free model/.test(document.querySelector('dialog .working-line')?.textContent ?? ''), { timeout: 60000 })
-  check('moves to another free model when one keeps failing', true)
   await fixDone()
-  check('when Google keeps failing, the chat says so and that nothing changed', /isn't answering properly right now \(503: The model is overloaded\.\).*Nothing was changed\./.test((await lastReply()) ?? ''), await lastReply())
+  check('an overloaded model is tried last for a while', (await since(t5)).map((c) => c.model).join() === 'gemini-3.8-flash')
+  await clearBusy()
+
+  await control({ serverErrors: 1, serverErrorStatus: 500 })
+  await askFix('Are you working on it?')
+  await fixDone()
+  check('another server error shows what Google said and is retried', /Google's AI had a problem \(500: An internal error has occurred\.\)\. Trying again in 5s, 1 of 2/.test(await fixSteps()))
+  check('and that fix goes through too', ((await lastReply()) ?? '').includes("I'm still working on it"))
+
+  await control({ serverErrors: 99, serverErrorStatus: 503 })
+  await askFix('Are you working on it?')
+  await fixDone()
+  check('with every model overloaded, the last one waits longer', /high demand .*Trying again in 30s, 2 of 3/.test(await fixSteps()))
+  check('and the chat says so, and that nothing changed', /in high demand right now \(503: This model is currently experiencing high demand\.\)\. Nothing is lost.*Nothing was changed\./.test((await lastReply()) ?? ''), await lastReply())
+  await clearBusy()
   await control({ serverErrors: 0 })
   await page.keyboard.press('Escape')
 

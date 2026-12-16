@@ -4,7 +4,7 @@ import http from 'node:http'
 
 const state = {
   exhausted: [], zero: [], perMinuteOnce: false, rejectThinking: false, rejectSchemaWithTools: false,
-  truncateFirstBuild: false, serverErrors: 0, stallWithPages: 0, log: [],
+  truncateFirstBuild: false, serverErrors: 0, serverErrorStatus: 503, stallWithPages: 0, log: [],
 }
 const MODELS = ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.6-flash', 'text-embedding-005']
 
@@ -214,7 +214,8 @@ const server = http.createServer(async (req, res) => {
   }
   if (state.serverErrors > 0) {
     state.serverErrors--
-    return send(res, 503, { error: { code: 503, status: 'UNAVAILABLE', message: 'The model is overloaded. Please try again later.' } })
+    if (state.serverErrorStatus === 500) return send(res, 500, { error: { code: 500, status: 'INTERNAL', message: 'An internal error has occurred. Please retry.' } })
+    return send(res, 503, { error: { code: 503, status: 'UNAVAILABLE', message: 'This model is currently experiencing high demand. Spikes in demand are usually temporary.' } })
   }
   // Google's page reader stuck on a site: the request stays open and nothing arrives.
   if (state.stallWithPages > 0 && entry.tools) {

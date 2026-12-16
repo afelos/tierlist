@@ -231,24 +231,28 @@ export async function ask<T>(request: Ask): Promise<Answer<T>> {
   const models = chosen ? [chosen] : await availableModels()
   if (!models.length) throw new AIError('key', "This key can't use any of the free Gemini models.")
 
-  let lastQuota = false
+  // Models out of free requests are skipped (for good if they have none, else until the reset). One that was
+  // overloaded in the last few minutes is tried last, since high demand tends to last a while.
+  const usable = models.filter((m) => chosen || (!localStorage.getItem(exhaustedKey(m)) && !localStorage.getItem(`nofree:${m}`)))
+  const order = [...usable.filter((m) => !busyLately(m)), ...usable.filter(busyLately)]
+  let lastQuota = usable.length < models.length
   let said: string | undefined
-  for (const [n, model] of models.entries()) {
-    // A model with no free requests at all is skipped for good; one that ran out today, until the reset.
-    if (!chosen && (localStorage.getItem(exhaustedKey(model)) || localStorage.getItem(`nofree:${model}`))) {
-      lastQuota = true
-      continue
-    }
+  let overloaded = false
+  for (const [n, model] of order.entries()) {
+    const next = order[n + 1]
     try {
-      return await askModel<T>(model, request)
+      return await askModel<T>(model, request, !!next)
     } catch (error) {
       if (!(error instanceof Skip)) throw error
       lastQuota ||= error.quota
       said = error.said ?? said
+      overloaded ||= error.overloaded
       if (error.quota) localStorage.setItem(exhaustedKey(model), '1')
-      const next = models.slice(n + 1).find((m) => !localStorage.getItem(exhaustedKey(m)) && !localStorage.getItem(`nofree:${m}`))
-      if (next && !chosen) request.onWait?.(`Trying another free model (${next})`)
+      if (next) request.onWait?.(`${error.overloaded ? `${model} is overloaded. ` : ''}Trying another free model (${next})`)
     }
+  }
+  if (said && overloaded) {
+    throw new AIError('other', `Google's free AI is in high demand right now (${said}). Nothing is lost: try again in a few minutes.`)
   }
   if (said) {
     throw new AIError('other', `Google's AI isn't answering properly right now (${said}). Try again in a few minutes.`)
@@ -268,10 +272,13 @@ class Skip extends Error {
   quota: boolean
   /** What Google said, for the message if every model fails. */
   said?: string
-  constructor(quota: boolean, said?: string) {
+  /** The model is in high demand. */
+  overloaded: boolean
+  constructor(quota: boolean, said?: string, overloaded = false) {
     super('skip')
     this.quota = quota
     this.said = said
+    this.overloaded = overloaded
   }
 }
 
@@ -280,7 +287,12 @@ const firstSentence = (text: string) => {
   return sentence.length > 90 ? `${sentence.slice(0, 87)}…` : sentence
 }
 
-async function askModel<T>(model: string, request: Ask): Promise<Answer<T>> {
+const BUSY_FOR = 10 * 60_000
+const busyLately = (model: string) => Date.now() - Number(localStorage.getItem(`busy:${model}`) ?? 0) < BUSY_FOR
+// Tests shorten the waits after server errors. A link can't change them.
+const waitScale = () => Number(localStorage.getItem('test:wait-scale')) || 1
+
+async function askModel<T>(model: string, request: Ask, hasOthers = false): Promise<Answer<T>> {
   // Some models reject some options. Each one is dropped if the model complains about it, and remembered,
   // because refused requests still count against the free limits.
   const quirks: Quirks = JSON.parse(localStorage.getItem(`quirks:${model}`) ?? '{}')
@@ -340,14 +352,23 @@ async function askModel<T>(model: string, request: Ask): Promise<Answer<T>> {
       continue
     }
     if (status >= 500) {
-      // Google's own trouble (overloaded, or an internal error). Waits grow, as Google advises; reading web pages
-      // is a common cause of internal errors, so the second retry goes without it.
       const said = `${status}${f.message ? `: ${firstSentence(f.message)}` : ''}`
+      // Overloaded ("high demand"): Google advises waiting longer or using another model. Another free model has its
+      // own capacity, so that's tried at once; with none, the waits are long.
+      if (status === 503 || /overload|high demand|capacity|unavailable/i.test(f.message)) {
+        localStorage.setItem(`busy:${model}`, String(Date.now()))
+        if (hasOthers || ++busy > 3) throw new Skip(false, said, true)
+        const wait = [10, 30, 60][busy - 1]!
+        request.onWait?.(`Google's free AI is in high demand (${said}). Trying again in ${wait}s, ${busy} of 3`)
+        await sleep(wait * 1000 * waitScale(), request.signal)
+        continue
+      }
+      // Other server errors. Reading web pages is a common cause, so the second retry goes without it.
       if (++busy > 2) throw new Skip(false, said)
       if (busy === 2 && tools) tools = false
       const wait = busy === 1 ? 5 : 15
       request.onWait?.(`Google's AI had a problem (${said}). Trying again in ${wait}s, ${busy} of 2${tools ? '' : ', without reading pages'}`)
-      await sleep(wait * 1000, request.signal)
+      await sleep(wait * 1000 * waitScale(), request.signal)
       continue
     }
     if (status === 400 && thinking && /think/i.test(f.message)) {
