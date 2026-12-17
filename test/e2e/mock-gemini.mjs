@@ -101,9 +101,18 @@ const quota = (daily, limit = daily ? 20 : 5) => ({
   },
 })
 
+const simple = (name) => name.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]/g, '')
+
+/** The numbered candidates the app sent, in order. */
+function candidatesIn(text) {
+  const block = text.split(/Candidates the app collected from the catalog pages \(\d+\):\n/)[1]
+  if (!block) return []
+  return block.split('\n\n')[0].split('\n').map((line) => line.replace(/^\d+\. /, '').replace(/ \(from: [^)]*\)$/, ''))
+}
+
 function kindOf(system) {
   if (system.startsWith('You interpret')) return 'plan'
-  if (system.startsWith('You list the items')) return 'build'
+  if (system.startsWith('You choose the items')) return 'build'
   if (system.startsWith('You check pictures')) return 'check'
   if (system.startsWith('You fix')) return 'fix'
   return 'other'
@@ -151,12 +160,13 @@ function script(kind, text) {
     if (/zombies/i.test(text)) {
       return plan({
         title: 'Call of Duty Zombies Maps', understanding: 'Every Zombies map.', fan_wiki: 'https://callofduty.fandom.com',
-        groups: [{ label: 'Maps', included: true, note: '', sources: ['https://callofduty.fandom.com/wiki/Zombies_(Treyarch)'] }], estimated_items: 6,
+        // A page the app can't read itself (no CORS), so the AI reads it.
+        groups: [{ label: 'Maps', included: true, note: '', sources: ['https://example.com/zombies-maps'] }], estimated_items: 6,
       })
     }
     return plan({
       title: 'Pixar Feature Films', understanding: 'Every feature film released by Pixar Animation Studios.', fan_wiki: '',
-      groups: [{ label: 'Pixar films', included: true, note: '', sources: ['https://en.wikipedia.org/wiki/List_of_Pixar_films'] }],
+      groups: [{ label: 'Pixar films', included: true, note: '', sources: [/third time/.test(text) ? 'https://example.com/pixar-films' : 'https://en.wikipedia.org/wiki/List_of_Pixar_films'] }],
       questions: [{ question: 'Include short films?', options: ['No, features only', 'Yes, shorts too'], recommended: 'No, features only' }],
       estimated_items: 29, item_kind: 'film',
       tier_theme: { name: 'Pixar', tiers: ['To Infinity', 'Luxo Lamp', 'Toy Box', 'Yard Sale', 'Junkyard'] },
@@ -165,12 +175,12 @@ function script(kind, text) {
   if (kind === 'build') {
     const groups = [...(text.match(/Groups to cover now: (.*)/)?.[1] ?? '').matchAll(/"([^"]+)"/g)].map((m) => m[1])
     const read = [...text.matchAll(/^https:\/\/\S+$/gm)].map((m) => m[0])
+    const candidates = candidatesIn(text)
     // Like the real AI with a big catalog: it misses a lot the first time, then finds more when asked what's missing.
     if (groups.includes('Paper Mario')) {
-      const checklist = (text.match(/Names the app found on the source pages \(\d+\)[^\n]*\n(.*)/)?.[1] ?? '').split(' | ').filter(Boolean)
-      const enemies = checklist.filter((n) => /goomba|koopa|bob-omb|shy guy|bill|bones|fuzzy|boo|lakitu|spiny|magikoopa|piranha/i.test(n))
+      const enemies = candidates.map((name, i) => [name, i + 1]).filter(([n]) => /goomba|koopa|bob-omb|shy guy|bill|bones|fuzzy|boo|lakitu|spiny|magikoopa|piranha/i.test(n))
       const missing = text.includes('a lot is missing')
-      return answer(JSON.stringify({ items: enemies.slice(0, missing ? 12 : 8).map((name) => ({ name, group: 'Paper Mario', article: name, wiki: '' })), note: '' }), 'STOP', read)
+      return answer(JSON.stringify({ picked: [{ group: 'Paper Mario', numbers: enemies.slice(0, missing ? 12 : 8).map(([, n]) => n) }], renamed: [], others: [], note: '' }), 'STOP', read)
     }
     let items = groups.flatMap((group) => {
       if (ONE_PIECE[group]) return ONE_PIECE[group].map((name) => ({ name, group, article: '', wiki: '' }))
@@ -182,15 +192,25 @@ function script(kind, text) {
       return PIXAR.map((name) => ({ name, group, article: '', wiki: PIXAR_WIKI[name] ?? name }))
     })
     const already = text.includes('cut off')
-    if (state.truncateFirstBuild && !already) {
-      const json = JSON.stringify({ items, note: '' })
-      return answer(json.slice(0, Math.floor(json.length / 2)), 'MAX_TOKENS', read)
-    }
     if (already) {
-      const listed = text.split('continue with the rest only:\n')[1] ?? ''
-      items = items.filter((i) => !listed.split(', ').includes(i.name))
+      const listed = (text.split('continue with the rest only:\n')[1] ?? '').split('\n')[0].split(', ').map(simple)
+      items = items.filter((i) => !listed.includes(simple(i.name)))
     }
-    return answer(JSON.stringify({ items, note: '' }), 'STOP', read)
+    // Items that are among the candidates are picked by number; the rest come as others, as the prompt asks.
+    const numbers = new Map(candidates.map((name, i) => [simple(name), i + 1]))
+    const picked = new Map()
+    const others = []
+    for (const item of items) {
+      const n = numbers.get(simple(item.name))
+      if (n) picked.set(item.group, [...(picked.get(item.group) ?? []), n])
+      else others.push(item)
+    }
+    const reply = { picked: [...picked].map(([group, numbers]) => ({ group, numbers })), renamed: [], others, note: '' }
+    if (state.truncateFirstBuild && !already) {
+      const json = JSON.stringify(reply)
+      return answer(json.slice(0, Math.floor(json.length * 0.6)), 'MAX_TOKENS', read)
+    }
+    return answer(JSON.stringify(reply), 'STOP', read)
   }
   if (kind === 'check') return answer(JSON.stringify({ wrong: /Pixar Feature/.test(text) ? [3] : [] }))
   if (kind === 'fix') {
@@ -270,7 +290,7 @@ const server = http.createServer(async (req, res) => {
     const stuck = answer('', 'TOO_MANY_TOOL_CALLS')
     return entry.streamed ? stream(res, stuck) : send(res, 200, stuck)
   }
-  if (entry.kind === 'build') entry.checklist = Number(text.match(/Names the app found on the source pages \((\d+)\)/)?.[1] ?? 0)
+  if (entry.kind === 'build') entry.candidates = Number(text.match(/Candidates the app collected from the catalog pages \((\d+)\)/)?.[1] ?? 0)
   const full = script(entry.kind, text)
   return entry.streamed ? stream(res, full) : send(res, 200, full)
 })

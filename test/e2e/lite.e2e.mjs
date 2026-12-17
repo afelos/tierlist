@@ -55,6 +55,26 @@ async function makeList(prompt) {
   await clickText('Make the list')
   await waitText('Did I get this right?')
 }
+/** Waits for the open list to have all its pictures, which arrive after it opens for ranking. */
+async function picturesDone(timeout = 400000) {
+  const until = Date.now() + timeout
+  while (Date.now() < until) {
+    const pending = await page.evaluate(() => new Promise((resolve) => {
+      const id = location.hash.split('/')[2]
+      indexedDB.open('tierlists').onsuccess = (e) => {
+        e.target.result.transaction('lists').objectStore('lists').get(id).onsuccess = (r) => resolve(!!r.target.result?.picturesPending)
+      }
+    }))
+    if (!pending && !(await page.$('.banner.working'))) return
+    await new Promise((r) => setTimeout(r, 500))
+  }
+  throw new Error('pictures never finished')
+}
+/** Waits for a list to open, then for its pictures. */
+async function listReady(timeout) {
+  await page.waitForSelector('.board', { timeout })
+  await picturesDone(timeout)
+}
 const lastChange = () => page.evaluate(() => [...document.querySelectorAll('dialog .changes')].at(-1)?.textContent)
 const lastReply = () => page.evaluate(() => [...document.querySelectorAll('dialog .message.ai')].at(-1)?.textContent)
 const fixDone = () => page.waitForFunction(() => !document.querySelector('.working-line'), { timeout: 240000 })
@@ -97,9 +117,11 @@ try {
   check('confirm screen shows the plan and its question', await page.evaluate(() => document.body.innerText.includes('Include short films?')))
   check('confirm screen says how many requests it takes', await page.evaluate(() => /about 2 AI requests/.test(document.body.innerText)))
   await clickText('Looks right')
-  await page.waitForFunction(() => /Writing the list|items so far|The AI is answering/.test(document.body.innerText), { timeout: 30000 })
+  await page.waitForFunction(() => /Choosing|so far|The AI is answering/.test(document.body.innerText), { timeout: 30000 })
   check('progress shows while the AI writes the list', true, await page.evaluate(() => document.querySelector('.progress h2')?.textContent))
   await page.waitForSelector('.board', { timeout: 240000 })
+  check('the list opens to rank before its pictures are all found', !!(await page.$('.banner.working')))
+  await picturesDone()
   await control({ truncateFirstBuild: false })
   await shot('01-pixar')
   const pixar = await listItems()
@@ -168,7 +190,7 @@ try {
   page.on('request', countDownloads)
   await makeList('All the Pixar movies again')
   await clickText('Looks right')
-  await page.waitForSelector('.board', { timeout: 240000 })
+  await listReady(240000)
   page.off('request', countDownloads)
   check('second list reuses saved pictures without downloading', downloads === 0, `${downloads} downloads`)
 
@@ -179,7 +201,7 @@ try {
   await clickText('Looks right')
   await page.waitForFunction(() => /free plan allows 2 AI requests a minute/.test(document.body.innerText), { timeout: 60000 })
   check('waits to stay under the per-minute limit', true)
-  await page.waitForSelector('.board', { timeout: 240000 })
+  await listReady(240000)
   await page.evaluate(() => localStorage.setItem('rpm:gemini-4-hydrogen', '1000'))
   const fruits = Object.values(await listItems())
   check('One Piece fruits get pictures from the fan wiki by name', fruits.length === 18 && fruits.filter((f) => f.src).length >= 15, `${fruits.filter((f) => f.src).length}/${fruits.length}`)
@@ -188,7 +210,7 @@ try {
   // Pokémon: each form gets its own official artwork
   await makeList('Starter Pokémon and their alternate forms')
   await clickText('Looks right')
-  await page.waitForSelector('.board', { timeout: 240000 })
+  await listReady(240000)
   await shot('02-pokemon')
   const poke = await listItems()
   const file = (n) => poke[n]?.src.split('/').pop()
@@ -261,7 +283,7 @@ try {
     }).observe(document.body, { subtree: true, childList: true, characterData: true })
   })
   await clickText('Looks right')
-  await page.waitForSelector('.board', { timeout: 240000 })
+  await listReady(240000)
   const steps = await page.evaluate(() => window.steps)
   check('a silent request is noticed and retried without reading pages', steps.some((t) => /went quiet\. Trying again without reading web pages/.test(t)), steps.join(' / '))
   const builds = (await since(t4)).filter((c) => c.kind === 'build')
@@ -279,7 +301,7 @@ try {
   await clickText('Classic', 'button.chip')
   const t3 = Date.now()
   await clickText('Looks right')
-  await page.waitForSelector('.board', { timeout: 400000 })
+  await listReady(400000)
   page.off('response', countRefusals)
   await shot('03-indie')
   const games = Object.entries(await listItems())
@@ -292,7 +314,7 @@ try {
   await makeList('50 Dominican foods')
   const t6 = Date.now()
   await clickText('Looks right')
-  await page.waitForSelector('.board', { timeout: 400000 })
+  await listReady(400000)
   const dishes = Object.entries(await listItems())
   const srcs = dishes.map(([, d]) => d.src).filter(Boolean)
   console.log(`  dominican: ${srcs.length}/${dishes.length} pictures in ${((Date.now() - t6) / 1000).toFixed(0)}s`)
@@ -305,9 +327,9 @@ try {
   const t7 = Date.now()
   await makeList('Every enemy in Paper Mario')
   await clickText('Looks right')
-  await page.waitForSelector('.board', { timeout: 400000 })
+  await listReady(400000)
   const firstBuild = (await since(t7)).find((c) => c.kind === 'build')
-  check('the source catalog is read by the app and sent as a checklist', firstBuild?.checklist > 100, `${firstBuild?.checklist} names`)
+  check('the catalog is read by the app and the AI chooses from it', firstBuild?.candidates > 100 && !firstBuild.tools, `${firstBuild?.candidates} names, page reading ${firstBuild?.tools}`)
   const firstCount = Object.keys(await listItems()).length
   await control({ tooManyToolCalls: 1 })
   const t8 = Date.now()
@@ -329,7 +351,7 @@ try {
   check('per-minute limit waits and retries', planCalls.filter((c) => c.kind === 'plan').length >= 2)
   check('daily limit switches to the next free model', planCalls.at(-1).model === 'gemini-3.8-flash', planCalls.map((c) => c.model).join(','))
   await clickText('Looks right')
-  await page.waitForSelector('.board', { timeout: 240000 })
+  await listReady(240000)
   check('fell back to JSON in the prompt', (await since(t1)).some((c) => c.kind === 'build' && c.tools && !c.schema))
   check('remembers the refused option', await page.evaluate(() => JSON.parse(localStorage.getItem('quirks:gemini-3.8-flash') ?? '{}').noSchemaWithTools === true))
 

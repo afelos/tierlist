@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Dialog } from '../../src/Dialog.tsx'
 import { copyList, fix, undo } from './build.ts'
-import { describeStats } from './stats.ts'
+import { describePhases, describeStats } from './stats.ts'
 import type { LiteList } from './types.ts'
 
 type Props = { list: LiteList; busy: boolean; step?: string; draft: string; onClose: () => void; onDelete: () => void }
@@ -28,6 +28,7 @@ export function FixPanel({ list, busy, step, draft, onClose, onDelete }: Props) 
           tiers, fewer items per slide. To start a similar list without using the AI, make a copy and trim it.
         </p>
         {list.stats && <p className="muted small stats">This list: {describeStats(list.stats)}.</p>}
+        {list.stats?.phases && <p className="muted small phases">Time taken: {describePhases(list.stats)}.</p>}
         {list.messages.map((message, i) => (
           <div key={i} className={`message ${message.role}`}>
             {message.text}

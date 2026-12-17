@@ -19,6 +19,17 @@ export function describeStats(stats: NonNullable<LiteList['stats']>) {
   return `${made}; ${f.count} fix${f.count === 1 ? '' : 'es'} used ${requests(f.requests)} (${tokens(f.tokens)} tokens)`
 }
 
+const PHASES = { plan: 'understanding it', list: 'choosing the items', pictures: 'pictures', check: 'checking pictures' } as const
+
+/** How long each stage of making the list took ("choosing the items 12 s · pictures 40 s"). */
+export function describePhases(stats: NonNullable<LiteList['stats']>) {
+  const phases = stats.phases ?? {}
+  return (Object.keys(PHASES) as (keyof typeof PHASES)[])
+    .filter((p) => phases[p] !== undefined)
+    .map((p) => `${PHASES[p]} ${duration(phases[p]!)}`)
+    .join(' · ')
+}
+
 /** One line about today's AI use, with the daily limit when Google has told us what it is. */
 export function todayLine() {
   const today = usageToday()

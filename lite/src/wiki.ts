@@ -560,55 +560,96 @@ export async function pageEntries(url: string, signal?: AbortSignal): Promise<En
   return html ? entriesFrom(html, url) : []
 }
 
+/** A thing a catalog page lists: its name, its own page and the picture beside it, when there are. */
+export type Candidate = { name: string; href?: string; src?: string }
+
 /**
- * The names a catalog page lists: the first link of each table row, category entries, gallery captions and the
- * first link of each item of the page's own lists. Places, items and other links come along too; the AI sorts
- * them out. Category pages on wikis with an API are read whole, past the 200 a category page shows.
+ * What a catalog page lists: the first link of each table row, category entries, gallery captions and the first
+ * link of each item of the page's own lists, each with the picture next to it. Places, items and other links come
+ * along too; the AI sorts them out. Category pages on wikis with an API are read whole, past the 200 a page shows.
  */
-export async function pageNames(url: string, signal?: AbortSignal): Promise<string[]> {
+export async function catalog(url: string, signal?: AbortSignal): Promise<Candidate[]> {
   const where = target(url)
   if (!where) return []
   if ('api' in where && /^category:/i.test(where.title)) {
-    const names: string[] = []
+    const found: Candidate[] = []
     let next: string | undefined
     try {
       do {
-        const params: Record<string, string> = { action: 'query', list: 'categorymembers', cmtitle: where.title, cmlimit: '500', cmtype: 'page|subcat' }
+        const params: Record<string, string> = { action: 'query', list: 'categorymembers', cmtitle: where.title, cmlimit: '500', cmtype: 'page' }
         if (next) params.cmcontinue = next
         const data = await getJson(`${where.api}?${query(params)}`, signal)
-        names.push(...(data.query?.categorymembers ?? []).map((m: { title: string }) => m.title))
+        for (const m of data.query?.categorymembers ?? []) found.push({ name: String(m.title), href: articleUrl(new URL(url).origin, String(m.title)) })
         next = data.continue?.cmcontinue
-      } while (next && names.length < 3000)
+      } while (next && found.length < 3000)
     } catch {
       if (signal?.aborted) throw signal.reason
     }
-    return cleanNames(names)
+    return cleanCandidates(found)
   }
   const html = await pageHtml(url, signal)
-  return html ? namesFrom(html) : []
+  return html ? catalogFrom(html, url) : []
 }
 
-export function namesFrom(html: string): string[] {
+export function catalogFrom(html: string, pageUrl: string): Candidate[] {
   const doc = new DOMParser().parseFromString(html, 'text/html')
   const root = doc.querySelector('.mw-parser-output') ?? doc.body
   root.querySelectorAll('.navbox, .toc, .reflist, .references, .mw-references-wrap, .mw-editsection, .noprint, style, script, sup')
     .forEach((e) => e.remove())
-  const names: string[] = []
-  const firstLink = (box: Element) =>
-    [...box.querySelectorAll('a[href]')].find((a) => a.textContent?.trim() && !a.querySelector('img'))?.textContent?.trim()
-  for (const row of root.querySelectorAll('table tr')) {
-    const name = row.querySelector('td, th') && firstLink(row)
-    if (name) names.push(name)
+  const found: Candidate[] = []
+  const from = (box: Element) => {
+    const link = [...box.querySelectorAll('a[href]')].find((a) => a.textContent?.trim() && !a.querySelector('img'))
+    if (!link) return
+    const raw = link.getAttribute('href')!
+    const href = /redlink=1|action=edit/.test(raw) ? undefined : absolute(raw, pageUrl)
+    found.push({ name: link.textContent!.trim(), href, src: pictureIn(box, pageUrl) ?? cardPicture(box, pageUrl) })
   }
-  for (const box of root.querySelectorAll('.mw-category li, .gallerytext, .lightbox-caption, .wikia-gallery-item .title')) {
-    const name = firstLink(box)
-    if (name) names.push(name)
-  }
+  for (const row of root.querySelectorAll('table tr')) if (row.querySelector('td, th')) from(row)
+  for (const box of root.querySelectorAll('.mw-category li, .gallerybox, .wikia-gallery-item')) from(box)
   for (const item of root.querySelectorAll(':scope > ul > li, :scope > ol > li, :scope > div > ul > li')) {
-    const name = firstLink(item)
-    if (name && (item.textContent?.length ?? 0) < 300) names.push(name)
+    if ((item.textContent?.length ?? 0) < 300) from(item)
   }
-  return cleanNames(names)
+  return cleanCandidates(found)
+}
+
+/**
+ * A row that is the name heading of a small table about one thing (a bestiary card, an infobox) shares that
+ * table's picture.
+ */
+function cardPicture(row: Element, pageUrl: string) {
+  const table = row.closest('table')
+  if (!table || table.querySelector('tr') !== row || table.querySelectorAll('tr').length > 12) return undefined
+  return pictureIn(table, pageUrl)
+}
+
+/** The first real picture in a row or box: not an icon, a flag or a logo. */
+function pictureIn(box: Element, pageUrl: string) {
+  for (const img of box.querySelectorAll('img')) {
+    const width = Number(img.getAttribute('width'))
+    const height = Number(img.getAttribute('height'))
+    if (width && height && (width < 28 || height < 28)) continue
+    const raw = img.getAttribute('data-src') ?? biggest(img.getAttribute('srcset')) ?? img.getAttribute('src')
+    const src = raw && !raw.startsWith('data:') ? absolute(raw, pageUrl) : undefined
+    if (!src || /\.svg(\/|$|\?)/i.test(src) && /icon|logo|flag/i.test(src)) continue
+    return smaller(src)
+  }
+  return undefined
+}
+
+/** One candidate per name, keeping the first link and picture seen for it. */
+export function cleanCandidates(found: Candidate[]) {
+  const byName = new Map<string, Candidate>()
+  for (const c of found) {
+    const [name] = cleanNames([c.name])
+    if (!name) continue
+    const key = normalize(name)
+    const known = byName.get(key)
+    if (known) {
+      known.href ??= c.href
+      known.src ??= c.src
+    } else byName.set(key, { ...c, name })
+  }
+  return [...byName.values()]
 }
 
 /** Without numbered repeats ("Bowser (2)"), internal code names and long link texts. */

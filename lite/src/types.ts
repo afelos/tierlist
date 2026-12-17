@@ -19,6 +19,8 @@ export type LiteItem = {
   rejected: string[]
   /** Kept for picture search: a picture URL the AI saw on a page. */
   hint?: string
+  /** The picture beside the item on the catalog page it was picked from. */
+  seen?: string
   checked?: boolean
 }
 
@@ -76,7 +78,11 @@ export type LiteList = {
     seconds: number
     /** "Fix it" use, kept apart from making the list. Lists fixed before this was added have it in the totals above. */
     fixes?: { count: number; requests: number; tokens: number }
+    /** Seconds each stage took: understanding the request, choosing the items, pictures, checking them. */
+    phases?: Partial<Record<'plan' | 'list' | 'pictures' | 'check', number>>
   }
+  /** The list is ready to rank, but its pictures are still being found. */
+  picturesPending?: boolean
   /** Set when the list came from someone else's share link. */
   from?: string
   createdAt: number

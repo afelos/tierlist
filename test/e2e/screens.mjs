@@ -40,7 +40,9 @@ try {
   await page.waitForSelector('.tier-label', { timeout: 180000 })
   await new Promise((r) => setTimeout(r, 900))
   await shot('6-confetti')
-  await new Promise((r) => setTimeout(r, 4000))
+  // Pictures arrive after the list opens.
+  await page.waitForFunction(() => !document.querySelector('.banner.working'), { timeout: 300000 })
+  await new Promise((r) => setTimeout(r, 1000))
   // Rank a few by tapping.
   for (let i = 0; i < 6; i++) {
     await page.evaluate((i) => { document.querySelector('.tray-items .tile')?.click() }, i)

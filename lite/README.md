@@ -39,9 +39,16 @@ Cloudflare Pages, a repo's `docs/` folder…).
 - A list usually takes 3 AI requests: understanding the request, listing the items (one more per 250 items), and
   checking the pictures. "Fix it" is one request. When a model's daily limit runs out, the app moves to the next
   free model; when all are out, it says so. Limits reset at midnight Pacific time.
-- Gemini's free plan has no Google Search, so lists come from what the AI knows plus the wiki pages it reads (the
-  app gives it real Wikipedia pages and the fan wikis it names). Very long or very new lists can have gaps; "Fix it"
-  fills them.
+- How a list is made: **collect, then choose.** The AI's first request names the catalogs for each group (a bestiary,
+  a "List of" page, a wiki category). The app reads them itself, with no AI request, and keeps every name linked in
+  their tables and lists with its link and the picture beside it. The AI then gets those names numbered and answers
+  with the numbers that belong, plus anything the catalogs miss from what it knows. Its answer is short, so it comes
+  in seconds rather than minutes, and how complete a list is depends on the catalogs rather than on the AI's memory.
+  Pages the app can't read (sites that don't allow browsers) are left for Google's page reader instead.
+- Gemini's free plan has no Google Search, so a topic without a readable catalog still depends on what the AI knows.
+- The list opens for ranking as soon as the items are chosen. Pictures are found, saved and checked while it's in
+  use, and written back only where the picture wasn't changed by hand meanwhile. Opening it again later carries on.
+- Each list records how long each stage took (shown in "Fix it").
 - Free-plan requests may be used by Google to improve its products. Don't type anything private.
 - Keep the app open while a list is being made. If it's closed part way, it continues from where it stopped.
 - Pictures don't use AI requests. They come from the item's own wiki page, a search of the topic's fan wikis by name,
@@ -55,14 +62,13 @@ Cloudflare Pages, a repo's `docs/` folder…).
   came from, to look into picture problems (the prompt must match a scenario in `test/e2e/mock-gemini.mjs`).
 - Wikimedia allows a browser about 200 API requests a minute, 3 at a time. The app spaces its Wikipedia requests and
   waits out "too many requests" answers as the site asks, instead of treating them as "no picture".
-- Answers are streamed, so the screen shows the list being written ("Writing the list: 42 items so far"). The app only
+- Answers are streamed, so the screen shows the choice being made ("Choosing the items: 42 so far"). The app only
   gives up on a request when Google sends nothing for 2½ minutes before the answer starts, or 90 seconds during it.
   Then it tries again without reading web pages (Google's page reader can get stuck on a site), then on the next model.
-- The app reads each group's source pages itself (a bestiary, a "List of" page, a category) and gives the AI every name
-  linked in their tables and lists as a checklist. Google's page reader takes in only part of a big page (Mario Wiki's
-  bestiaries are about 1 MB each), so on its own the AI misses a lot of a large catalog.
-- Telling "Fix it" that a lot is missing makes the app go through every group again against those pages and add what
-  the list lacks. If the AI gets lost reading pages (TOO_MANY_TOOL_CALLS), it's asked again without page reading.
+- Google's page reader takes in only part of a big page (Mario Wiki's bestiaries are about 1 MB each), which is why
+  the app reads catalogs itself. `node test/e2e/catalog-probe.mjs URL…` shows what it collects from a page.
+- Telling "Fix it" that a lot is missing makes the app go through every group again against those pages (and any
+  catalog links in the message) and add what the list lacks. If the AI gets lost reading pages (TOO_MANY_TOOL_CALLS), it's asked again without page reading.
 - A list holds at most 400 items; the summary says so when a list reaches that.
 - Extra tier rows asked for in the request ("a row for games I haven't played") are set up from the start.
 - Tier names come in styles, picked on the confirm screen or later under "Tiers": Classic S to F, Glitz Pit,
@@ -98,3 +104,9 @@ Develop with `npm run lite:dev`; build with `npm run lite:build`.
 stand-in Gemini (`test/e2e/mock-gemini.mjs`) and the real wikis: making lists, pictures, ranking, fixing, sharing,
 Google's errors and limits. Set `CHROME` if Chrome isn't at `/usr/bin/google-chrome`. Screenshots go to `test/e2e/shots/`.
 `node test/e2e/screens.mjs [wide]` (after a build) only takes screenshots of each screen, for checking the look.
+
+`GEMINI_KEY=… npm run lite:bench` measures the real thing: six prompts with things each list must have (Pixar films,
+Paper Mario enemies, starter Pokémon, Dominican food, Hollow Knight bosses, Taylor Swift albums), scoring how complete
+each list is, how soon it opens, how long each stage takes, requests, tokens and pictures. It uses about 3 AI requests
+per prompt; `npm run lite:bench -- pixar` runs one. The key is only given to the test browser. The report goes to
+`test/e2e/shots/bench-<date>.md`.

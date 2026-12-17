@@ -17,7 +17,8 @@
     "lite:dev": "vite --config lite/vite.config.ts",
     "lite:build": "tsc --noEmit && vite build --config lite/vite.config.ts",
     "lite:e2e": "npm run lite:build && node test/e2e/lite.e2e.mjs",
-    "lite:preview": "vite preview --config lite/vite.config.ts --port 5175"
+    "lite:preview": "vite preview --config lite/vite.config.ts --port 5175",
+    "lite:bench": "npm run lite:build && node test/e2e/bench.mjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.12.0",

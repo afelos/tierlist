@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { parseJson } from '../lite/src/gemini.ts'
 import { readFile } from '../lite/src/share.ts'
 import { aboutPokemon, match, tokens } from '../lite/src/pokemon.ts'
-import { buildSystem, scopeText } from '../lite/src/prompts.ts'
+import { chooseSystem, scopeText } from '../lite/src/prompts.ts'
 import { fileName, formFile, formWords, normalize, pathKey, smaller, target } from '../lite/src/wiki.ts'
 
 test('parses fenced JSON and rescues answers cut off part way through a list', () => {
@@ -142,7 +142,7 @@ test('tells the AI which choices the person made, and which wins when they disag
   assert.deepEqual(scope.answers, [{ question: 'Include drinks?', answer: 'No', by: 'suggested' }])
   list.confirmation.answers.q1 = 'Yes'
   assert.equal(JSON.parse(scopeText(list)).answers[0].by, 'person')
-  assert.match(buildSystem(), /note wins, then what the person chose themselves/)
+  assert.match(chooseSystem(), /note wins, then what the person chose themselves/)
 })
 
 test('keeps namesakes out of photo searches', async () => {

@@ -101,6 +101,9 @@ export async function findPictures(items: LiteItem[], where: Sources, signal: Ab
   }
   await settleForms()
 
+  // 1b. The picture beside the item on the catalog page it was picked from.
+  for (const item of items) add(item, item.seen)
+
   // 2. The list pages the AI was pointed at: match their pictures by link, then by name.
   const pages = [...new Set(where.pages)].slice(0, 12)
   const entries: Entry[] = []
@@ -298,11 +301,11 @@ export async function reusePictures(list: LiteList, items: LiteItem[]) {
 }
 
 /** Gives each item without a picture the first candidate that works, saved on the phone when the site allows it. */
-export async function fetchPictures(items: LiteItem[], signal: AbortSignal, progress: Progress) {
+export async function fetchPictures(items: LiteItem[], signal: AbortSignal, progress: Progress, onPicture?: () => void) {
   const todo = items.filter((i) => !i.src && !i.pic && i.alts.length)
   let done = 0
   await pool(todo, 4, async (item) => {
-    await choose(item, signal)
+    if (await choose(item, signal)) onPicture?.()
     if (++done % 10 === 0) progress(`Saving pictures (${done}/${todo.length})`)
   })
   // A second, slower pass for the ones that failed, in case a site was briefly refusing.
@@ -310,7 +313,7 @@ export async function fetchPictures(items: LiteItem[], signal: AbortSignal, prog
   if (!failed.length) return
   await new Promise((r) => setTimeout(r, 3000))
   await pool(failed, 2, async (item) => {
-    await choose(item, signal)
+    if (await choose(item, signal)) onPicture?.()
   })
 }
 

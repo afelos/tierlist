@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { BoardView } from '../../src/BoardView.tsx'
 import { ExportDialog } from '../../src/ExportDialog.tsx'
-import { build, finishEarly, plan, stop } from './build.ts'
+import { build, finishEarly, finishPictures, plan, stop } from './build.ts'
 import { Confirm } from './Confirm.tsx'
 import { FixPanel } from './FixPanel.tsx'
 import { Confetti, StarSpinner } from './Fun.tsx'
@@ -22,11 +22,23 @@ export function ListScreen({ id }: { id: string }) {
   const [editingTiers, setEditingTiers] = useState(false)
   const [celebrate, setCelebrate] = useState(false)
   // Confetti when a list being made here is done.
+  // Picture finding resumes once per visit, so pressing Stop really stops it.
+  const resumed = useRef(false)
   const was = useRef(list?.status)
   useEffect(() => {
-    if (was.current === 'building' && list?.status === 'ready') setCelebrate(true)
+    if (was.current === 'building' && list?.status === 'ready') {
+      setCelebrate(true)
+      resumed.current = true
+    }
     was.current = list?.status
   }, [list?.status])
+  // A list opened before its pictures were all found carries on finding them.
+  const pending = list?.status === 'ready' && list.picturesPending && !job
+  useEffect(() => {
+    if (!pending || resumed.current) return
+    resumed.current = true
+    void finishPictures(id)
+  }, [pending, id])
 
   if (list === null) {
     return (

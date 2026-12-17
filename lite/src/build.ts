@@ -3,13 +3,13 @@ import { AIError, ask, type Part } from './gemini.ts'
 import { choose, contactSheets, fetchPictures, findPictures, reusePictures, type Sources } from './pictures.ts'
 import { aboutPokemon } from './pokemon.ts'
 import {
-  buildPrompt, buildSystem, checkSchema, checkSystem, fixPrompt, fixSchema, fixSystem, itemsSchema, MAX_ITEMS,
+  checkSchema, checkSystem, choosePrompt, chooseSchema, chooseSystem, fixPrompt, fixSchema, fixSystem, MAX_ITEMS,
   planSchema, planSystem,
 } from './prompts.ts'
 import { getList, newId, saveList } from './store.ts'
 import type { Confirmation, LiteItem, LiteList, Plan } from './types.ts'
 import { PALETTE } from './tierStyles.ts'
-import { articleUrl, cleanNames, normalize, pageNames, searchWikipedia, topicWords } from './wiki.ts'
+import { articleUrl, catalog, normalize, searchWikipedia, titleOf, topicWords, type Candidate } from './wiki.ts'
 
 // Work runs in the open app. Leaving a list doesn't stop it; closing the app does, and it continues on reopening.
 export type Job = { step: string; log: string[]; controller: AbortController }
@@ -85,7 +85,11 @@ export function plan(id: string, note?: string) {
     let list = await saveList({ ...(await load(id)), status: 'planning', error: undefined })
     const started = Date.now()
     try {
-      const hints = await searchWikipedia(list.prompt, job.controller.signal)
+      // Hints only: when Wikipedia is slow, the AI goes without them rather than waiting.
+      const hints = await Promise.race([
+        searchWikipedia(list.prompt, job.controller.signal),
+        new Promise<[]>((resolve) => setTimeout(() => resolve([]), 3000)),
+      ])
       const text = [
         `Request: ${list.prompt}`,
         note && list.plan ? `Your earlier reading was: ${JSON.stringify(list.plan)}\nThe person says that's not it: ${note}` : '',
@@ -123,7 +127,11 @@ export function plan(id: string, note?: string) {
       if (!planned.groups.length) {
         planned.groups.push({ id: 'g1', label: planned.title.slice(0, 28), included: true, note: '', sources: [] })
       }
-      if (list.stats) list.stats.seconds += Math.round((Date.now() - started) / 1000)
+      if (list.stats) {
+        const seconds = Math.round((Date.now() - started) / 1000)
+        list.stats.seconds += seconds
+        list.stats.phases = { ...list.stats.phases, plan: (list.stats.phases?.plan ?? 0) + seconds }
+      }
       list = await saveList({ ...list, plan: planned, title: planned.title, status: 'confirm', stats: list.stats })
     } catch (error) {
       await saveList({ ...(await load(id)), status: 'error', error: message(error) })
@@ -179,7 +187,8 @@ function chunks(list: LiteList) {
 export const sourcesOf = (list: LiteList) =>
   [...new Set((list.plan?.groups ?? []).filter((g) => list.confirmation?.included.includes(g.id)).flatMap((g) => g.sources))]
 
-type Found = { name: string; group: string; article?: string; wiki?: string }
+/** An item the AI chose or named. `page` and `seen` come from the catalog row it was picked from. */
+type Found = { name: string; group: string; article?: string; wiki?: string; page?: string; seen?: string }
 
 export const picturesFrom = (list: LiteList): Sources => ({
   pages: sourcesOf(list),
@@ -201,16 +210,17 @@ function addItems(list: LiteList, found: Found[], groups: string[]) {
     if (!name || list.items.length >= MAX_ITEMS) continue
     const group = groups.includes(f.group) ? f.group : (groups.find((g) => normalize(g) === normalize(String(f.group))) ?? groups[0] ?? f.group)
     const article = String(f.article ?? '').trim()
-    const page = article && fanWiki ? articleUrl(fanWiki, article) : undefined
+    const page = f.page ?? (article && fanWiki ? articleUrl(fanWiki, article) : undefined)
     const wiki = String(f.wiki ?? '').trim() || undefined
     const existing = byName.get(normalize(name))
     if (existing) {
       if (group && !existing.groups.includes(group)) existing.groups.push(group)
       existing.page ??= page
       existing.wiki ||= wiki
+      existing.seen ??= f.seen
       continue
     }
-    const item: LiteItem = { id: `i${list.nextItem++}`, name, groups: group ? [group] : [], page, wiki, alts: [], rejected: [] }
+    const item: LiteItem = { id: `i${list.nextItem++}`, name, groups: group ? [group] : [], page, wiki, seen: f.seen, alts: [], rejected: [] }
     list.items.push(item)
     byName.set(normalize(name), item)
     added.push(item)
@@ -239,14 +249,10 @@ function meter(list: LiteList) {
 
 export function build(id: string) {
   return run(id, 'Making the list', async (job) => {
-    const signal = job.controller.signal
     let list = await saveList({ ...(await load(id)), status: 'building', error: undefined })
-    const started = Date.now()
+    const clock = phaseClock(list)
     const onUsage = meter(list)
     const notes: string[] = []
-    const elapsed = () => {
-      list.stats!.seconds += Math.round((Date.now() - started) / 1000)
-    }
     try {
       const todo = chunks(list).filter((c) => !list.done.includes(c.key))
       list = await listItems(list, todo, job, onUsage, notes, async (l, chunk, count) => {
@@ -257,52 +263,156 @@ export function build(id: string) {
       if (!list.items.length) throw new AIError('other', "The AI didn't find anything for this. Try wording it differently.")
       // Same-name items from several groups come back in any order; keep the groups' order.
       list.items.sort((a, b) => list.groups.indexOf(a.groups[0]!) - list.groups.indexOf(b.groups[0]!))
-
-      if (!list.done.includes('pictures')) {
-        const reused = await reusePictures(list, list.items)
-        if (reused) report(job, 'Pictures', `Reused ${reused} pictures from your other lists`)
-        await findPictures(list.items.filter((i) => !i.src && !i.pic), picturesFrom(list), signal, (m) => report(job, m))
-        list = await saveList(list)
-        await fetchPictures(list.items, signal, (m) => report(job, m))
-        list.done.push('pictures')
-        list = await saveList(list)
-        report(job, 'Pictures', `${list.items.filter((i) => i.src || i.pic).length} of ${list.items.length} have a picture`)
-      }
-
-      if (!list.done.includes('check')) {
-        await checkPictures(list, job, onUsage)
-        list.done.push('check')
-        list = await saveList(list)
-      }
-
-      elapsed()
+      clock.end('list')
+      // The list opens now, to rank while the pictures come in.
       const note = shortNote(notes)
-      const missing = list.items.filter((i) => !i.src && !i.pic).length
       const full = list.items.length >= MAX_ITEMS ? ` That's the most a list can hold (${MAX_ITEMS}), so some may be left out.` : ''
-      const summary = `${list.items.length} items${missing ? `, ${missing} without a picture` : ''}.${full}${note ? ` ${note}` : ''}`
-      await saveList({ ...list, status: 'ready', note: summary, messages: [...list.messages, { role: 'ai', text: summary, at: Date.now() }] })
+      list = await saveList({ ...list, status: 'ready', picturesPending: true, note: `${note}${full}`.trim() || undefined })
     } catch (error) {
-      elapsed()
+      clock.end('list')
       await saveList({ ...(await load(id)), stats: list.stats, status: 'error', error: message(error) })
+      return
     }
+    await pictureWork(id, job)
   })
 }
 
-type Chunk = ReturnType<typeof chunks>[number]
-
-/** Names on each source page, read by the app itself, since the AI's page reader takes in only part of a big page. */
-async function checklistOf(sources: string[], job: Job) {
-  if (!sources.length) return []
-  report(job, `Reading ${sources.length === 1 ? 'the source page' : `${sources.length} source pages`}`)
-  const lists = await Promise.all(sources.map((url) => pageNames(url, job.controller.signal).catch(() => [] as string[])))
-  const names = cleanNames(lists.flat()).slice(0, 2500)
-  if (names.length) report(job, job.step, `${names.length} names on the source pages`)
-  return names
+/** Finds pictures for a list that's open for ranking, and checks them. Picks up where it stopped if interrupted. */
+export function finishPictures(id: string) {
+  return run(id, 'Finding pictures', (job) => pictureWork(id, job))
 }
 
 /**
- * Has the AI list the items of some groups, two parts at a time, with the names on their source pages as a checklist.
- * Without `missing`, it makes the list; with it, it looks for what a finished list lacks.
+ * The picture half of making a list. The list is already on screen and may be changed meanwhile (renamed items,
+ * tiers, a picture chosen by hand), so only the pictures this work finds are written back, item by item, and only
+ * where nobody changed that item's picture in the meantime.
+ */
+async function pictureWork(id: string, job: Job) {
+  const signal = job.controller.signal
+  const start = await load(id)
+  // Kept apart from the saved list, which is read afresh each time pictures are written back.
+  const stats = (start.stats ??= { requests: 0, tokens: 0, seconds: 0 })
+  const done = [...start.done]
+  const clock = phaseClock(start)
+  const onUsage = meter(start)
+  const items = structuredClone(start.items)
+  const written = new Map(items.map((i) => [i.id, `${i.src}|${i.pic}`]))
+  let saving = Promise.resolve()
+  const flush = () => (saving = saving.then(async () => {
+    const current = await load(id)
+    const mine = new Map(items.map((i) => [i.id, i]))
+    current.items = current.items.map((item) => {
+      const found = mine.get(item.id)
+      if (!found || written.get(item.id) !== `${item.src}|${item.pic}`) return item
+      written.set(item.id, `${found.src}|${found.pic}`)
+      return { ...item, src: found.src, pic: found.pic, alts: found.alts, rejected: found.rejected, checked: found.checked }
+    })
+    await saveList({ ...current, stats, done })
+  }))
+  let last = 0
+  const soon = () => {
+    if (Date.now() - last < 1500) return
+    last = Date.now()
+    void flush()
+  }
+  try {
+    if (!done.includes('pictures')) {
+      report(job, 'Finding pictures')
+      const reused = await reusePictures(start, items)
+      if (reused) report(job, 'Finding pictures', `Reused ${reused} pictures from your other lists`)
+      // Said as pictures work, since the list is already on screen.
+      const say = (m: string) => report(job, /picture/i.test(m) ? m : `Finding pictures: ${m.charAt(0).toLowerCase()}${m.slice(1)}`)
+      await findPictures(items.filter((i) => !i.src && !i.pic), picturesFrom(start), signal, say)
+      await fetchPictures(items, signal, say, soon)
+      clock.end('pictures')
+      done.push('pictures')
+      await flush()
+      report(job, 'Pictures', `${items.filter((i) => i.src || i.pic).length} of ${items.length} have a picture`)
+    }
+    if (!done.includes('check')) {
+      await checkPictures({ ...start, items }, job, onUsage)
+      clock.end('check')
+      done.push('check')
+      await flush()
+    }
+  } catch (error) {
+    // Stopped part way: the list stays usable, and opening it again carries on.
+    await flush().catch(() => undefined)
+    if (!signal.aborted) report(job, 'Pictures', message(error))
+    return
+  }
+  await saving
+  const current = await load(id).catch(() => undefined)
+  if (!current) return
+  const missing = current.items.filter((i) => !i.src && !i.pic).length
+  const summary = `${current.items.length} items${missing ? `, ${missing} without a picture` : ''}.${current.note ? ` ${current.note}` : ''}`
+  await saveList({
+    ...current, stats, done, picturesPending: undefined,
+    messages: [...current.messages, { role: 'ai', text: summary, at: Date.now() }],
+  })
+}
+
+/** Records how long each stage of making a list took, in its statistics. */
+function phaseClock(list: LiteList) {
+  list.stats ??= { requests: 0, tokens: 0, seconds: 0 }
+  let from = Date.now()
+  return {
+    end(phase: 'plan' | 'list' | 'pictures' | 'check') {
+      const seconds = Math.round((Date.now() - from) / 1000)
+      from = Date.now()
+      const phases = (list.stats!.phases ??= {})
+      phases[phase] = (phases[phase] ?? 0) + seconds
+      list.stats!.seconds += seconds
+    },
+  }
+}
+
+type Chunk = ReturnType<typeof chunks>[number]
+type Pick = Candidate & { groups: string[] }
+
+/**
+ * What the groups' catalog pages list, read by the app itself: a name, a link and a picture for each row.
+ * Also the pages that gave nothing, for the AI to read instead.
+ */
+async function collect(list: LiteList, chunk: Chunk, job: Job) {
+  const byName = new Map<string, Pick>()
+  const unread: string[] = []
+  const groups = list.plan?.groups.filter((g) => chunk.labels.includes(g.label)) ?? []
+  const urls = [...new Set([...groups.flatMap((g) => g.sources), ...chunk.sources])]
+  if (urls.length) report(job, `Reading ${urls.length === 1 ? 'the catalog page' : `${urls.length} catalog pages`}`)
+  const pages = await Promise.all(urls.map(async (url) => ({ url, found: await catalog(url, job.controller.signal).catch(() => [] as Candidate[]) })))
+  for (const { url, found } of pages) {
+    if (!found.length) unread.push(url)
+    // Which groups a page is about, when it's one group's source; otherwise the AI decides.
+    const about = groups.filter((g) => g.sources.includes(url)).map((g) => g.label)
+    for (const c of found) {
+      const key = normalize(c.name)
+      const known = byName.get(key)
+      if (known) {
+        known.href ??= c.href
+        known.src ??= c.src
+        for (const g of about) if (!known.groups.includes(g)) known.groups.push(g)
+      } else byName.set(key, { ...c, groups: [...about] })
+    }
+  }
+  const candidates = [...byName.values()].slice(0, 3000)
+  if (candidates.length) report(job, job.step, `${candidates.length} names on the catalog pages`)
+  return { candidates, unread }
+}
+
+/** The English Wikipedia title of a link, when it is one. */
+const wikipediaTitle = (href?: string) => (href && /^https:\/\/en\.(m\.)?wikipedia\.org\/wiki\//.test(href) ? titleOf(href) : undefined)
+
+type Choice = {
+  picked?: { group: string; numbers: number[] }[]
+  renamed?: { number: number; name: string }[]
+  others?: Found[]
+  note?: string
+}
+
+/**
+ * Has the AI choose the items of some groups from what their catalog pages list, adding what they miss: two parts
+ * at a time. Without `missing`, it makes the list; with it, it looks for what a finished list lacks.
  */
 async function listItems(
   list: LiteList, todo: Chunk[], job: Job, onUsage: (tokens: number) => void, notes: string[],
@@ -311,23 +421,32 @@ async function listItems(
   const signal = job.controller.signal
   report(job, `Listing ${todo.map((c) => c.labels.join(', ')).join(', ')}`)
   await pool(todo, 2, async (chunk) => {
-    const checklist = await checklistOf(chunk.sources, job)
+    const { candidates, unread } = await collect(list, chunk, job)
     const names: string[] = missing ? list.items.map((i) => i.name) : []
     const before = names.length
     // A long answer can be cut off; then ask for the rest, at most twice.
     for (let round = 0; round < 3; round++) {
+      const listed = new Set(names.map(normalize))
+      const open = candidates.filter((c) => !listed.has(normalize(c.name)))
       const why = missing && round === 0 ? 'missing' : 'cut off'
-      const { value, truncated } = await ask<{ items: Found[]; note: string }>({
-        system: buildSystem(),
-        parts: [{ text: buildPrompt(list, chunk.labels, chunk.sources, { already: names, why, request: missing?.request }, checklist) }],
-        schema: itemsSchema,
-        readUrls: chunk.sources.length > 0,
+      report(job, open.length ? `Choosing from ${open.length} names` : 'Asking the AI for the items')
+      const { value, truncated } = await ask<Choice>({
+        system: chooseSystem(),
+        parts: [{ text: choosePrompt(list, chunk.labels, unread, { already: names, why, request: missing?.request }, open) }],
+        schema: chooseSchema,
+        readUrls: unread.length > 0,
         signal,
         onWait: (m) => report(job, m),
         onUsage,
         onText: progressOf(job, names.length - before),
       })
-      const found = value.items ?? []
+      const renamed = new Map((value.renamed ?? []).map((r) => [Number(r.number), String(r.name ?? '').trim()]))
+      const found: Found[] = (value.picked ?? []).flatMap((p) => (p.numbers ?? []).flatMap((n) => {
+        const c = open[Number(n) - 1]
+        if (!c) return []
+        return [{ name: renamed.get(Number(n)) || c.name, group: String(p.group), page: c.href, seen: c.src, wiki: wikipediaTitle(c.href) }]
+      }))
+      found.push(...(value.others ?? []))
       addItems(list, found, list.groups)
       names.push(...found.map((f) => f.name))
       if (typeof value.note === 'string' && value.note) notes.push(value.note)
@@ -342,10 +461,12 @@ async function listItems(
 function progressOf(job: Job, before: number) {
   let shown = -1
   return (text: string) => {
-    const count = before + (text.match(/"name"\s*:/g) ?? []).length
+    const picked = [...text.matchAll(/"numbers"\s*:\s*\[([^\]]*)/g)].reduce((n, m) => n + (m[1]!.match(/\d+/g)?.length ?? 0), 0)
+    const others = text.split('"others"')[1]?.match(/"name"\s*:/g)?.length ?? 0
+    const count = before + picked + others
     if (count === shown) return
     shown = count
-    report(job, count ? `Writing the list: ${count} items so far` : 'The AI is answering')
+    report(job, count ? `Choosing the items: ${count} so far` : 'The AI is answering')
   }
 }
 
